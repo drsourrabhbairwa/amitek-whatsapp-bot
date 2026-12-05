@@ -464,6 +464,19 @@ const tests = {
     post(env, payload([text('919811119999', 'price please')]));
     assert.strictEqual(api('search', { employee: 'nivi', counts: 1 }).replyCounts.none, 0);
   },
+  'leads list: 60 at first, then more or all on request; a stray status object is ignored'() {
+    const env = load(BASE);
+    const api = (a, x) => JSON.parse(env.ctx.api('123456', a, JSON.stringify(x || {})));
+    for (let i = 0; i < 75; i++) api('addLead', { phone: '98' + String(10000000 + i), name: 'Lead ' + i, welcome: false });
+    let r = api('search', {});
+    assert.strictEqual(r.total, 75); assert.strictEqual(r.leads.length, 60);
+    assert.strictEqual(api('search', { limit: 70 }).leads.length, 70);
+    assert.strictEqual(api('search', { limit: 5000 }).leads.length, 75);       // every lead when asked
+    assert.strictEqual(api('search', { limit: 'abc' }).leads.length, 60);       // nonsense falls back to 60
+    assert.strictEqual(api('search', { limit: -5 }).leads.length, 60);
+    assert.strictEqual(api('search', { status: { bot: 1 } }).total, 75);        // Settings once left an object in the status filter
+    assert.strictEqual(api('search', { status: 'Won' }).total, 0);
+  },
   'app: dashboard, search, lead detail, actions, reply, settings'() {
     const env = load(Object.assign({}, BASE, { claude: [
       tool('handoff_to_sales', { reason: 'price', summary: 'Applicator Jaipur 2000 sqft', priority: 'hot' }), say('Ji 🙏 team call karegi')] }));

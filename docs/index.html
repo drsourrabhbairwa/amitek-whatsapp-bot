@@ -294,7 +294,7 @@
 <div id="sheetBg" class="sheet-bg hidden" onclick="if(event.target===this)closeSheet()"><div class="sheet" id="sheet"></div></div>
 
 <script>
-var S = { pin: '', tab: 'today', lead: null, leadTab: 'chat', q: '', status: '', employee: '', reply: '', report: null, stack: [], assistantLog: [] };
+var S = { pin: '', tab: 'today', lead: null, leadTab: 'chat', q: '', status: '', employee: '', reply: '', limit: 0, report: null, stack: [], assistantLog: [] };
 var NEED_ORDER = { Hot: 'Hot', Overdue: 'Overdue', 'Waiting reply': 'Waiting' };
 
 function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) { return null; } }
@@ -562,11 +562,14 @@ function renderLeads() {
     '<button class="btn soft" style="width:100%;margin:0 0 10px" onclick="openReport()">📊 Replies by employee</button>' +
     '<div id="results"><div class="loading">Loading…</div></div>';
   var q = $('q');
-  q.addEventListener('input', function () { clearTimeout(renderLeads.h); renderLeads.h = setTimeout(function () { S.q = q.value; search(); }, 350); });
+  q.addEventListener('input', function () { clearTimeout(renderLeads.h); renderLeads.h = setTimeout(function () { S.q = q.value; S.limit = 0; search(); }, 350); });
   search();
 }
-function setStatus(s) { S.status = s; renderLeads(); }
-function setEmployee(e) { S.employee = e; if (!e) S.reply = ''; S.replyCounts = null; renderLeads(); }
+function setStatus(s) { S.status = s; S.limit = 0; renderLeads(); }
+// How many lead cards to show: 60 at first, but every lead once someone is picked (the list is theirs to forward).
+function curLimit() { return S.limit || (S.employee ? 2000 : 60); }
+function showMore(n) { S.limit = n; $('results').insertAdjacentHTML('beforeend', '<div class="loading">Loading…</div>'); search(); }
+function setEmployee(e) { S.employee = e; S.limit = 0; if (!e) S.reply = ''; S.replyCounts = null; renderLeads(); }
 
 // Leads of one employee, grouped by what the customer wrote: real person, only WhatsApp's automatic reply, or nothing yet.
 var REPLY_LABEL = { real: 'real customers', auto: 'auto-reply only', none: 'never replied' };
@@ -584,7 +587,7 @@ function renderReplyBar(c) {
     '<div class="info" style="margin:0 2px 8px"><b>Real</b> = wrote themselves · <b>Auto</b> = only WhatsApp\'s automatic reply · <b>Never</b> = no message yet. Download has the whole list.</div>';
 }
 function setReply(k) {
-  S.reply = k; renderReplyBar(S.replyCounts);
+  S.reply = k; S.limit = 0; renderReplyBar(S.replyCounts);
   $('results').innerHTML = '<div class="loading">Loading…</div>'; search();
 }
 function leadsExportArgs() { return { q: S.q, status: S.status, employee: S.employee, reply: S.employee ? S.reply : '' }; }
@@ -882,16 +885,24 @@ function deleteLeadNow() {
     render();
   }).catch(fail);
 }
+function moreBar(total, shown) {
+  if (total <= shown) return '';
+  var left = total - shown, all = Math.min(total, 2000);
+  return '<div class="row" style="margin:12px 0 4px">' +
+    (left > 60 ? '<div><button class="btn soft" style="width:100%" onclick="showMore(' + (shown + 60) + ')">Show 60 more</button></div>' : '') +
+    '<div><button class="btn soft" style="width:100%" onclick="showMore(' + all + ')">Show all ' + all + '</button></div></div>' +
+    (total > 2000 ? '<div class="info" style="margin:6px 2px">Only the first 2000 can be shown at once. Use the filters or the download button for the rest.</div>' : '');
+}
 function search() {
-  var q = S.q, st = S.status, emp = S.employee, rp = emp ? S.reply : '';
-  call('search', { q: q, status: st, employee: emp, reply: rp, counts: emp ? 1 : 0 }).then(function (r) {
-    if (S.tab !== 'leads' || S.lead || q !== S.q || st !== S.status || emp !== S.employee || rp !== (S.employee ? S.reply : '')) return;
+  var q = S.q, st = S.status, emp = S.employee, rp = emp ? S.reply : '', lim = curLimit();
+  call('search', { q: q, status: st, employee: emp, reply: rp, counts: emp ? 1 : 0, limit: lim }).then(function (r) {
+    if (S.tab !== 'leads' || S.lead || q !== S.q || st !== S.status || emp !== S.employee || rp !== (S.employee ? S.reply : '') || lim !== curLimit()) return;
     renderStaffChips(r.employees || []);
     S.replyCounts = r.replyCounts || null; renderReplyBar(S.replyCounts);
     $('results').innerHTML = '<div class="info" style="margin:0 2px 8px">' + r.total + ' leads' + (rp ? ' · ' + REPLY_LABEL[rp] : '') +
       (emp ? ' for ' + esc(emp === 'unassigned' ? 'no one' : emp) : '') +
-      (r.total > r.leads.length ? ', showing ' + r.leads.length + (emp ? ' (download for all)' : '') : '') + '</div>' +
-      listOf(r.leads, 'No leads found');
+      (r.total > r.leads.length ? ', showing ' + r.leads.length : '') + '</div>' +
+      listOf(r.leads, 'No leads found') + moreBar(r.total, r.leads.length);
   }).catch(fail);
 }
 
@@ -1115,7 +1126,7 @@ var AI_HELP = {
 };
 function aiName(st) { var p = st.ai.providers.filter(function (x) { return x.id === st.ai.provider; })[0]; return p ? p.name.replace(/ \(.*/, '') : 'AI'; }
 function providerChanged() {
-  var p = $('k_provider').value, st = S.status;
+  var p = $('k_provider').value, st = S.setup;
   var same = st && p === st.ai.provider;
   $('k_ai').placeholder = same && st.keys.ai ? 'Saved ✓ (type to replace)' : 'Paste key';
   $('k_ailabel').textContent = (p === 'claude' ? 'Claude' : $('k_provider').selectedOptions[0].text.replace(/ \(.*/, '')) + ' API key';
@@ -1162,7 +1173,7 @@ function renderSettings() {
   setHeader('Settings', false); loading();
   call('status').then(function (r) {
     if (S.tab !== 'settings' || S.lead) return;
-    var b = r.bot; S.status = r;
+    var b = r.bot; S.setup = r;
     $('main').innerHTML = setupHtml(r) + '<h2>WhatsApp bot</h2><div class="card">' +
       '<div class="switch"><div>Send on WhatsApp<small>Off = test mode. Replies are only written to the sheet.</small></div>' +
       '<label class="tog"><input type="checkbox" id="s_send"' + (b.sendEnabled ? ' checked' : '') + '><span></span></label></div>' +

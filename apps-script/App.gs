@@ -189,7 +189,7 @@ function need_(l, now) {
 function searchLeads_(a) {
   var q = String(a.q || '').toLowerCase().trim();
   var digits = q.replace(/\D/g, '');
-  var status = a.status || '';
+  var status = typeof a.status === 'string' ? a.status : '';   // anything but text (an old screen once sent an object) means no status filter
   var employee = String(a.employee || '').toLowerCase().trim();
   var reply = { real: 1, auto: 1, none: 1 }[a.reply] ? a.reply : '';
   var all = allLeadsCached_();
@@ -376,8 +376,9 @@ var APP_ACTIONS = {
 
   search: function (a) {
     var f = searchLeads_(a), now = new Date();
+    var limit = Math.floor(Number(a.limit)); if (!(limit >= 1)) limit = 60; limit = Math.min(limit, 2000);   // 60 at first; the screen asks for more
     return { total: f.out.length, employees: f.employees, replyCounts: f.counts,
-             leads: f.out.slice(0, 60).map(function (l) {
+             leads: f.out.slice(0, limit).map(function (l) {
                var c = card_(l, now);
                if (f.kinds) c.reply = f.kinds[normPhone_(l['Phone'])] || 'none';
                return c;
