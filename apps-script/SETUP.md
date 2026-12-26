@@ -111,6 +111,15 @@ ASSIGN Rajat 9811111111, 9822222222, 9833333333
 
 **Fixed reply.** With `FIXED_REPLY_ON` = true (Settings tab, the default) every customer message gets the fixed message (`FIXED_REPLY` in Code.gs) and the team is alerted; the AI does not answer customers. Set it to false to go back to the AI replies.
 
+## Fewer alerts to employees (and lower WhatsApp charges)
+
+Alerts to employees are kept calm. What is sent, and the Settings-tab values that control it:
+
+- **Reminders**: one message per employee listing all their leads that nobody has called, every `REMINDER_MINUTES` (180 = 3 hours), at most `REMINDER_MAX` (3) times per lead, and only in `WORK_HOURS` (never at night). After the last one the main salesperson gets one message for all of them. The first time the new version runs it changes an old 20 / 6 to 180 / 3 in the sheet; any other value you set is kept.
+- **Paid template**: when an employee's 24-hour window is closed, the paid `ALERT_TEMPLATE` goes out at most once per `ALERT_TEMPLATE_GAP_HOURS` (24) per employee. Other alerts wait and arrive together, free, as soon as the employee writes anything to the business number (even "ok"). Tip: ask each employee to send "ok" to the business number once a day and the paid template is never needed.
+- **Customer replies**: one reply alert per customer per `REPLY_ALERT_GAP_HOURS` (6, at most 6; 0 = alert on every reply). The first HOT LEAD alert for a lead is always sent.
+- **Hot lead not contacted** (`HOT_LEAD_SLA_HOURS`): told once (`HOT_SLA_MAX`, 1), in the hourly message and only in working hours.
+
 ## Teaching the bot (Learn tab)
 - **Teach the bot**: paste (or pick a text/CSV file) your company profile, product list, price list or an old campaign export.
   "Let AI learn from it" pulls out the useful points; "Save as it is" adds the whole text.

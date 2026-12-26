@@ -199,27 +199,111 @@ const tests = {
     const realNow = Date.now;
     const base = new Date(Date.UTC(2026, 9, 21, 5, 0)).getTime();   // 10:30 India time
     Date.now = () => base;
-    const sh = env.sheets['Leads']; const H = sh.rows[0];
-    const r = H.map(() => ''); r[0] = CUST; r[H.indexOf('Status')] = 'Qualified'; r[H.indexOf('Handoff At')] = new Date(base);
-    r[H.indexOf('Last Inbound')] = new Date(base); sh.rows.push(r);
-    const remindTexts = () => texts(env).filter(x => x.text.includes('Reminder'));
-    const tick = min => { Date.now = () => base + min * 60000; env.ctx.reminderTick(); };
-    tick(10); assert.strictEqual(remindTexts().length, 0, 'too early');
-    tick(21); assert.strictEqual(remindTexts().length, 2, 'both team members, reminder 1');
-    tick(30); assert.strictEqual(remindTexts().length, 2, 'not again before 20 minutes');
-    // SECOND replies: they rest for an hour, the main number keeps getting reminders
-    post(env, payload([text(SECOND, 'on it')]));
-    tick(42); const after = remindTexts().slice(2);
-    assert(after.every(x => x.to === TEAM) && after.length === 1, JSON.stringify(after));
-    tick(63); assert.strictEqual(remindTexts().filter(x => x.text.includes('3/3')).length, 1, 'third and last');
-    tick(90);
-    const esc = texts(env).filter(x => x.text.includes('Nobody has contacted'));
-    assert.strictEqual(esc.length, 1, 'one escalation only'); tick(120);
-    assert.strictEqual(texts(env).filter(x => x.text.includes('Nobody has contacted')).length, 1);
-    // DONE ends it for a new handoff cycle; after hours a normal lead gets nothing, a hot one does
-    env.ctx.upsertLead_(CUST, { 'Last Human Contact': new Date(base + 130 * 60000) }, 'test');
-    const c0 = env.sent.length; tick(140); assert.strictEqual(env.sent.length, c0);
-    Date.now = realNow;
+    try {
+      const sh = env.sheets['Leads']; const H = sh.rows[0];
+      const CUST2 = '919811113333';
+      [CUST, CUST2].forEach(p => {
+        const r = H.map(() => ''); r[0] = p; r[H.indexOf('Status')] = 'Qualified'; r[H.indexOf('Handoff At')] = new Date(base);
+        r[H.indexOf('Last Inbound')] = new Date(base); sh.rows.push(r);
+      });
+      const remindTexts = () => texts(env).filter(x => x.text.includes('not contacted yet'));
+      const tick = min => { Date.now = () => base + min * 60000; env.ctx.reminderTick(); };
+      tick(10); assert.strictEqual(remindTexts().length, 0, 'too early');
+      tick(21);
+      assert.strictEqual(remindTexts().length, 2, 'one message per team member, not one per lead');
+      remindTexts().forEach(x => assert(x.text.includes('2 leads not contacted yet') && x.text.includes('9811112222') && x.text.includes('9811113333') && x.text.includes('(reminder 1/3)'), x.text));
+      tick(30); assert.strictEqual(remindTexts().length, 2, 'not again before 20 minutes');
+      // SECOND replies: they rest for an hour, the main number keeps getting reminders
+      post(env, payload([text(SECOND, 'on it')]));
+      tick(42); const after = remindTexts().slice(2);
+      assert(after.every(x => x.to === TEAM) && after.length === 1 && after[0].text.includes('(reminder 2/3)'), JSON.stringify(after));
+      tick(63); assert.strictEqual(remindTexts().filter(x => x.text.includes('(reminder 3/3)')).length, 1, 'third and last');
+      tick(90);
+      const esc = texts(env).filter(x => x.text.includes('Nobody has contacted'));
+      assert.strictEqual(esc.length, 1, 'one escalation message for both leads');
+      assert(esc[0].to === TEAM && esc[0].text.includes('these 2 leads') && esc[0].text.includes('9811113333'), esc[0].text);
+      tick(120);
+      assert.strictEqual(texts(env).filter(x => x.text.includes('Nobody has contacted')).length, 1);
+      // DONE on one lead ends it for that lead; the other is already escalated: nothing more is sent
+      env.ctx.upsertLead_(CUST, { 'Last Human Contact': new Date(base + 130 * 60000) }, 'test');
+      const c0 = env.sent.length; tick(140); assert.strictEqual(env.sent.length, c0);
+      // reminders never go out at night, not even for hot leads
+      env.ctx.upsertLead_(CUST2, { Status: 'Hot', 'Handoff At': new Date(base + 150 * 60000) }, 'test');
+      const night = new Date(Date.UTC(2026, 9, 21, 19, 0)).getTime();   // 00:30 India time
+      Date.now = () => night; env.ctx.reminderTick();
+      assert.strictEqual(env.sent.length, c0);
+    } finally { Date.now = realNow; }
+  },
+  'calmer alerts: one paid template per employee a day, held alerts arrive together, newest alert about a lead wins'() {
+    const TEAM = '919800000099';
+    const env = load(Object.assign({}, BASE, { settings: { SEND_ENABLED: 'true', SALES_WHATSAPP: TEAM, WORK_HOURS: '9-20', ALERT_TEMPLATE: 'team_lead_alert' } }));
+    const at = h => new Date(Date.UTC(2026, 9, 21, h - 5, -30)).getTime();   // h:00 India time
+    const realNow = Date.now, L = n => ({ Phone: '91981111000' + n, Name: 'Lead' + n, Category: 'Other' });
+    const templates = () => env.sent.filter(m => m.body.type === 'template').length;
+    try {
+      Date.now = () => at(11);
+      env.ctx.alertLead_(L(1), 'first alert', true);
+      env.ctx.alertLead_(L(2), 'second alert', true);
+      env.ctx.alertLead_(L(1), 'first alert CHANGED', true);
+      env.ctx.alertLead_(L(3), 'third alert', true);
+      assert.strictEqual(templates(), 1, 'one paid template, not four');
+      // the employee writes: everything waiting arrives in one free message, each lead once
+      post(env, payload([text(TEAM, 'ok')]));
+      const first = texts(env)[0].text;
+      assert(first.includes('second alert') && first.includes('third alert') && first.includes('first alert CHANGED'), first);
+      assert(!first.includes('first alert\n') && first.split('first alert').length === 2, first);
+      // a day later, no reply since: one new template, then the rest wait again
+      Date.now = () => at(11) + 25 * 3600000;
+      env.ctx.alertLead_(L(4), 'day two alert', true);
+      env.ctx.alertLead_(L(5), 'day two second', true);
+      assert.strictEqual(templates(), 2);
+      // two more days without a reply: the next alert may use a template again
+      Date.now = () => at(11) + 49 * 3600000;
+      env.ctx.alertLead_(L(6), 'day three alert', true);
+      assert.strictEqual(templates(), 3, 'new template after a day without any reply');
+    } finally { Date.now = realNow; }
+  },
+  'calmer alerts: one reply alert per customer per few hours, 0 = every reply'() {
+    const env = load(Object.assign({}, BASE, { settings: Object.assign({}, BASE.settings, { FIXED_REPLY_ON: 'true' }) }));
+    const alerts = () => texts(env).filter(s => s.to === SALES && /\*Reply\*/.test(s.text)).length;
+    post(env, payload([text(CUST, 'hello')]));   // hand-over: the HOT LEAD alert
+    post(env, payload([text(CUST, 'one')]));
+    post(env, payload([text(CUST, 'two')]));
+    post(env, payload([text(CUST, 'three')]));
+    assert.strictEqual(alerts(), 1, 'the second and third reply are inside the gap');
+    const C2 = '919811115555';
+    post(env, payload([text(C2, 'hello')])); post(env, payload([text(C2, 'again')]));
+    assert.strictEqual(alerts(), 2, 'another customer still gets alerted');
+    env.sheets['Settings'].rows.find(x => x[0] === 'REPLY_ALERT_GAP_HOURS')[1] = '0';
+    env.ctx.settingsCache_ = null;
+    post(env, payload([text(CUST, 'four')])); post(env, payload([text(CUST, 'five')]));
+    assert.strictEqual(alerts(), 4, '0 alerts on every reply');
+  },
+  'calmer alerts: old 20-minute / 6-reminder values become 180 / 3 once, other values stay; hot SLA once and not at night'() {
+    const row = (env, k) => env.sheets['Settings'].rows.find(x => x[0] === k);
+    let env = load(Object.assign({}, BASE, { props: Object.assign({}, BASE.props, { ALERTS_CALM_V1: '' }),
+                                             settings: Object.assign({}, BASE.settings, { REMINDER_MINUTES: '20', REMINDER_MAX: '6' }) }));
+    env.ctx.reminderTick();
+    assert.strictEqual(row(env, 'REMINDER_MINUTES')[1], '180'); assert.strictEqual(row(env, 'REMINDER_MAX')[1], '3');
+    assert(env.props.ALERTS_CALM_V1);
+    row(env, 'REMINDER_MINUTES')[1] = '20'; env.ctx.settingsCache_ = null; env.ctx.reminderTick();
+    assert.strictEqual(row(env, 'REMINDER_MINUTES')[1], '20', 'done once: a later choice is never overwritten');
+    env = load(Object.assign({}, BASE, { props: Object.assign({}, BASE.props, { ALERTS_CALM_V1: '' }),
+                                         settings: Object.assign({}, BASE.settings, { REMINDER_MINUTES: '45', REMINDER_MAX: '2' }) }));
+    env.ctx.reminderTick();
+    assert.strictEqual(row(env, 'REMINDER_MINUTES')[1], '45'); assert.strictEqual(row(env, 'REMINDER_MAX')[1], '2');
+    // hot lead not contacted: told once in the hourly check, and only in working hours
+    env = load(Object.assign({}, BASE, { settings: Object.assign({}, BASE.settings, { WORK_HOURS: '9-20' }) }));
+    const sh = env.sheets['Leads'], H = sh.rows[0], realNow = Date.now;
+    const at = (d, h) => new Date(Date.UTC(2026, 9, d, h - 5, -30)).getTime();
+    try {
+      Date.now = () => at(21, 23);
+      const r = H.map(() => ''); r[0] = '919800000012'; r[H.indexOf('Status')] = 'Hot'; r[H.indexOf('Handoff At')] = new Date(at(21, 19));
+      r[H.indexOf('Last Inbound')] = new Date(at(21, 19)); r[H.indexOf('Last Outbound')] = new Date(at(21, 19)); r[H.indexOf('SLA Alerts')] = 0; sh.rows.push(r);
+      assert.strictEqual(env.ctx.hourlyCheck().hot_overdue, 0, 'night: nothing is sent');
+      Date.now = () => at(22, 10); assert.strictEqual(env.ctx.hourlyCheck().hot_overdue, 1, 'next morning: once');
+      Date.now = () => at(22, 12); assert.strictEqual(env.ctx.hourlyCheck().hot_overdue, 0, 'not again (HOT_SLA_MAX 1)');
+    } finally { Date.now = realNow; }
   },
   'hourly check: unanswered, hot SLA, follow-up due, quiet leads'() {
     const env = load(BASE);

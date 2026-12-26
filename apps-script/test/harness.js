@@ -37,7 +37,7 @@ function load({ claude = [], props = {}, settings = {} } = {}) {
   const sent = [];       // WhatsApp sends
   const claudeCalls = [];
   const triggers = [];
-  const store = Object.assign({}, props);
+  const store = Object.assign({ ALERTS_CALM_V1: '1' }, props);   // tests that set their own reminder values must not be migrated
   const cache = {};
   const tg = [], tgFiles = {};
   const ss = {

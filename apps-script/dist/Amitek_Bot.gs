@@ -55,8 +55,11 @@ var DEFAULT_SETTINGS = {
   HUMAN_TAKEOVER_HOURS: '12',
   QUIET_DAYS: '3',
   WORK_HOURS: '9-20',                // team reminders go out only between these India hours; urgent (hot) alerts ignore it
-  REMINDER_MINUTES: '20',            // gap between reminders to the team for a lead nobody has contacted
-  REMINDER_MAX: '6',                 // reminders per lead, then the main salesperson is told once
+  REMINDER_MINUTES: '180',           // gap between reminders to the team for a lead nobody has contacted (one message per employee lists all their leads)
+  REMINDER_MAX: '3',                 // reminders per lead, then the main salesperson is told once
+  HOT_SLA_MAX: '1',                  // "hot lead not contacted for HOT_LEAD_SLA_HOURS" alerts per lead (they join the hourly message)
+  REPLY_ALERT_GAP_HOURS: '6',        // after a reply alert about a customer, the next one for the same customer waits this long (max 6; 0 = alert on every reply)
+  ALERT_TEMPLATE_GAP_HOURS: '24',    // at most one paid template per employee in this time while they do not write to the bot; other alerts wait and arrive together when they write
   ALERT_TEMPLATE: 'team_lead_alert', // type none to turn off. Utility template used to reach a team member whose 24-hour WhatsApp window is closed ({{1}} team, {{2}} customer, {{3}} number)
   ALERT_TEMPLATE_LANG: 'en',
   DAILY_SUMMARY_HOUR: '9',
@@ -726,8 +729,20 @@ function handleEcho_(e) {
   if (e.type === 'template') fields['Campaign'] = String(e.text).slice(0, 80);   // e.g. "[template amitek_welcome]"
   upsertLead_(e.phone, fields, 'sales');
 }
+/** One reply alert per customer per REPLY_ALERT_GAP_HOURS (the cache keeps the mark for at most 6 hours). */
+function replyAlertAllowed_(phone) {
+  var raw = setting_('REPLY_ALERT_GAP_HOURS'), hours = raw === '' ? 6 : Number(raw);
+  if (!(hours > 0)) return true;
+  try {
+    var cache = CacheService.getScriptCache(), key = 'ra_' + phone;
+    if (cache.get(key)) return false;
+    cache.put(key, '1', Math.min(21600, Math.round(hours * 3600)));
+  } catch (err) { /* no cache: alert as before */ }
+  return true;
+}
 /** Tells the team, at once, who replied, what they wrote and which message it answers. */
 function alertReply_(lead, text) {
+  if (!replyAlertAllowed_(lead['Phone'])) return;   // already told the team about this customer a moment ago
   var prev = history_(String(lead['Phone']), 8).filter(function (h) { return h.direction === 'out'; }).pop();
   var inReplyTo = prev ? String(prev.body).slice(0, 160) : (lead['Campaign'] ? String(lead['Campaign']) : 'not recorded');
   alertLead_(lead, '💬 *Reply* from ' + label_(lead) + ':\n"' + String(text).slice(0, 500) + '"\n\n' +
@@ -787,8 +802,10 @@ function handleInbound_(m) {
   }
   var paused = asDate_(lead['Bot Paused Until']);
   if (isTeamOnly_(lead)) {  // a quiet campaign: every reply goes straight to the team
-    alertLead_(lead, '💬 *Reply* from ' + label_(lead) + (lead['Campaign'] ? ' (' + lead['Campaign'] + ')' : '') + ':\n' +
-               String(m.text).slice(0, 500) + '\n\nThe bot is not answering this lead; please reply. INFO ' + String(lead['Phone']).slice(-10));
+    if (replyAlertAllowed_(lead['Phone'])) {
+      alertLead_(lead, '💬 *Reply* from ' + label_(lead) + (lead['Campaign'] ? ' (' + lead['Campaign'] + ')' : '') + ':\n' +
+                 String(m.text).slice(0, 500) + '\n\nThe bot is not answering this lead; please reply. INFO ' + String(lead['Phone']).slice(-10));
+    }
     return;
   }
   if (paused && paused > new Date()) return;  // a human from the team is handling this chat
@@ -922,24 +939,39 @@ function waTemplate_(to, name, lang, params) {
 
 /** One WhatsApp message to a team member. Normal hours only, unless urgent. Free text inside their 24-hour window;
  *  outside it the approved Utility template goes first and the full text is held until they reply. */
-function teamPing_(to, text, lead, urgent) {
+function teamPing_(to, text, lead, urgent, key) {
   if (teamStopped_(to)) return false;
   if (!urgent && !workOpen_()) return false;
   if (teamWindowOpen_(to)) return !!waText_(to, text);
   var tpl = setting_('ALERT_TEMPLATE');
   if (!tpl || tpl === 'none' || !lead) return !!waText_(to, text);
-  var props = PropertiesService.getScriptProperties();
-  var held = []; try { held = JSON.parse(props.getProperty('TEAMPEND_' + to) || '[]'); } catch (err) { held = []; }
-  held.push(String(text).slice(0, 900));
-  props.setProperty('TEAMPEND_' + to, JSON.stringify(held.slice(-5)));
+  teamHold_(to, text, key || (lead['Phone'] ? 'L' + lead['Phone'] : ''));
+  // The paid template is sent once per ALERT_TEMPLATE_GAP_HOURS while the employee does not write; the alerts after it
+  // just wait with the held ones and arrive together (free) as soon as they write to the bot.
+  var last = teamProp_('TEAMTPL_' + to), gap = settingNum_('ALERT_TEMPLATE_GAP_HOURS') * 3600000;
+  if (last && Date.now() - last < gap) return true;
   var id = waTemplate_(to, tpl, setting_('ALERT_TEMPLATE_LANG'),
       ['team', lead['Name'] || lead['Business'] || 'a customer', String(lead['Phone'] || '')]);
+  if (id) teamSet_('TEAMTPL_' + to, Date.now());
   return !!id;
+}
+
+/** Keeps an alert for a team member whose window is closed. An alert with the same key replaces the older one (the newest
+ *  reminder list, the newest message about a customer); the store stays under the 9 KB limit of a script property. */
+function teamHold_(to, text, key) {
+  var props = PropertiesService.getScriptProperties(), held = [];
+  try { held = JSON.parse(props.getProperty('TEAMPEND_' + to) || '[]'); } catch (err) { held = []; }
+  held = held.map(function (h) { return typeof h === 'string' ? { k: '', t: h } : h; });
+  if (key) held = held.filter(function (h) { return h.k !== key; });
+  held.push({ k: key || '', t: String(text).slice(0, 700) });
+  while (held.length > 1 && JSON.stringify(held).length > 8500) held.shift();
+  props.setProperty('TEAMPEND_' + to, JSON.stringify(held));
 }
 
 /** A team member wrote in: their 24-hour window is open, held alerts are delivered, reminders rest for an hour. */
 function teamHeardFrom_(phone, word) {
   teamSet_('TEAMWIN_' + phone, Date.now());
+  teamSet_('TEAMTPL_' + phone, 0);
   teamSet_('TEAMPAUSE_' + phone, Date.now() + 3600000);
   if (word === 'stop') { teamSet_('TEAMSTOP_' + phone, 1); return 'Alerts stopped for this number. Send START to get them again.'; }
   if (word === 'start') { teamSet_('TEAMSTOP_' + phone, 0); return 'Alerts are on again. Reply DONE <number> after each call.'; }
@@ -951,40 +983,73 @@ function teamFlushHeld_(phone) {
   try { held = JSON.parse(props.getProperty('TEAMPEND_' + phone) || '[]'); } catch (err) { held = []; }
   if (!held.length) return;
   props.deleteProperty('TEAMPEND_' + phone);
-  waText_(phone, held.join('\n\n'));
+  var parts = [], chunk = '';   // free text inside their window: a few long messages, each under WhatsApp's limit
+  held.forEach(function (h) {
+    var t = typeof h === 'string' ? h : h.t;
+    if (chunk && (chunk + '\n\n' + t).length > 3500) { parts.push(chunk); chunk = t; } else chunk = chunk ? chunk + '\n\n' + t : t;
+  });
+  if (chunk) parts.push(chunk);
+  parts.forEach(function (p) { waText_(phone, p); });
 }
 
-/** Every 10 minutes: a handed-over lead nobody has contacted gets a reminder every REMINDER_MINUTES, up to REMINDER_MAX,
- *  in working hours (hot leads at any hour). After the last one the main salesperson is told once. */
+/** Calmer alerts (one time): the old defaults of 20 minutes and 6 reminders become 180 minutes and 3 in the Settings tab.
+ *  Values someone set on purpose (anything else) are left alone. */
+function calmAlertsMigrate_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('ALERTS_CALM_V1')) return;
+  var s = {};
+  if (setting_('REMINDER_MINUTES') === '20') s.REMINDER_MINUTES = '180';
+  if (setting_('REMINDER_MAX') === '6') s.REMINDER_MAX = '3';
+  if (Object.keys(s).length) writeSettings_(s);
+  props.setProperty('ALERTS_CALM_V1', '1');
+}
+
+/** One lead as a short line: name (number, category, city). */
+function alertLines_(items, extra) {
+  var lines = items.slice(0, 20).map(function (x) { return '• ' + label_(x.l) + (extra ? extra(x) : ''); });
+  if (items.length > 20) lines.push('…and ' + (items.length - 20) + ' more (app > Today)');
+  return lines.join('\n');
+}
+
+/** Every 10 minutes, in working hours only: a handed-over lead nobody has contacted is reminded every REMINDER_MINUTES, up to
+ *  REMINDER_MAX times. Each employee gets ONE message listing all their leads that are due, not one message per lead. After
+ *  the last reminder the main salesperson is told once, also in one message. */
 function reminderTick() {
-  var now = new Date(Date.now()), open = workOpen_(now), props = PropertiesService.getScriptProperties();
+  try { calmAlertsMigrate_(); } catch (err) { console.error('calmAlertsMigrate_ failed: ' + err); }
+  var now = new Date(Date.now()), props = PropertiesService.getScriptProperties();
+  if (!workOpen_(now)) return { reminders: 0, escalated: 0 };
   var st = {}; try { st = JSON.parse(props.getProperty('REMINDERS') || '{}') || {}; } catch (err) { st = {}; }
-  var gap = settingNum_('REMINDER_MINUTES') * 60000, max = settingNum_('REMINDER_MAX'), sent = 0, escalated = 0;
+  var gap = settingNum_('REMINDER_MINUTES') * 60000, max = settingNum_('REMINDER_MAX');
+  var due = [], esc = [], box = {};
   activeLeads_().forEach(function (l) {
     var phone = String(l['Phone']), handoff = asDate_(l['Handoff At']), human = asDate_(l['Last Human Contact']);
     if (['Hot', 'Qualified'].indexOf(String(l['Status'])) < 0 || !handoff) return;
     if (human && human >= handoff) { delete st[phone]; return; }
-    var urgent = l['Status'] === 'Hot';
-    if (!open && !urgent) return;
     var s = st[phone];
     if (!s || s.since !== handoff.getTime()) s = st[phone] = { since: handoff.getTime(), n: 0, at: handoff.getTime() };
     if (now.getTime() - s.at < gap) return;
-    if (s.n >= max) {
-      if (!s.esc) {
-        s.esc = 1; escalated++;
-        var main = normPhone_(setting_('SALES_WHATSAPP'));
-        if (main) teamPing_(main, '🚨 Nobody has contacted ' + label_(l) + ' after ' + max + ' reminders. Please call them or reassign.', l, true);
-      }
-      return;
-    }
-    var text = '⏰ *Reminder ' + (s.n + 1) + '/' + max + '*: nobody has contacted ' + label_(l) + ' yet.\n' +
-               (l['Follow-up Note'] ? l['Follow-up Note'] + '\n' : '') + 'Reply DONE ' + String(l['Phone']).slice(-10) + ' after you call.';
-    var any = false;
-    recipientsFor_(l).forEach(function (p) { if (!teamPaused_(p) && teamPing_(p, text, l, urgent)) any = true; });
-    if (any) { s.n++; s.at = now.getTime(); sent++; }
+    if (s.n >= max) { if (!s.esc) esc.push({ l: l, s: s }); return; }
+    var item = { l: l, s: s, sent: false };
+    due.push(item);
+    recipientsFor_(l).forEach(function (p) { if (!teamPaused_(p)) (box[p] = box[p] || []).push(item); });
   });
+  Object.keys(box).forEach(function (p) {
+    var items = box[p], hot = items.some(function (x) { return x.l['Status'] === 'Hot'; });
+    var text = '⏰ *' + items.length + ' lead' + (items.length === 1 ? '' : 's') + ' not contacted yet*\n' +
+               alertLines_(items, function (x) { return ' (reminder ' + (x.s.n + 1) + '/' + max + ')'; }) +
+               '\n\nReply DONE <number> after you call.';
+    if (teamPing_(p, text, items[0].l, hot, 'R')) items.forEach(function (x) { x.sent = true; });
+  });
+  var sent = 0;
+  due.forEach(function (x) { if (x.sent) { x.s.n++; x.s.at = now.getTime(); sent++; } });
+  var main = normPhone_(setting_('SALES_WHATSAPP'));
+  if (esc.length && main) {
+    var one = esc.length === 1;
+    var etext = '🚨 Nobody has contacted ' + (one ? label_(esc[0].l) : 'these ' + esc.length + ' leads') + ' after ' + max + ' reminders. Please call them or reassign.' + (one ? '' : '\n' + alertLines_(esc));
+    if (teamPing_(main, etext, esc[0].l, true, 'E')) esc.forEach(function (x) { x.s.esc = 1; });
+  }
   props.setProperty('REMINDERS', JSON.stringify(st));
-  return { reminders: sent, escalated: escalated };
+  return { reminders: sent, escalated: esc.filter(function (x) { return x.s.esc; }).length };
 }
 
 function notifySales_(lead, h) {
@@ -1007,7 +1072,7 @@ function activeLeads_() {
 
 /** Hourly: unanswered chats, hot leads not contacted, follow-ups due, quiet leads. */
 function hourlyCheck() {
-  var now = new Date(), open = workOpen_(now);
+  var now = new Date(Date.now()), open = workOpen_(now);
   var unanswered = [], hot = [], due = [];
   activeLeads_().forEach(function (l) {
     var phone = String(l['Phone']);
@@ -1019,9 +1084,9 @@ function hourlyCheck() {
       if (!ua || ua < lastIn) { unanswered.push(l); upsertLead_(phone, { 'Unanswered Alerted': now }, 'system'); }
     }
     var handoff = asDate_(l['Handoff At']);
-    if (l['Status'] === 'Hot' && handoff && (!human || human < handoff)) {
+    if (open && l['Status'] === 'Hot' && handoff && (!human || human < handoff)) {   // nights wait for the morning
       var n = Number(l['SLA Alerts']) || 0;
-      if (n < 3 && now - handoff >= settingNum_('HOT_LEAD_SLA_HOURS') * 3600000 * (n + 1)) {
+      if (n < settingNum_('HOT_SLA_MAX') && now - handoff >= settingNum_('HOT_LEAD_SLA_HOURS') * 3600000 * (n + 1)) {
         hot.push(l); upsertLead_(phone, { 'SLA Alerts': n + 1 }, 'system');
       }
     }
@@ -1044,13 +1109,18 @@ function hourlyCheck() {
   add(unanswered, 'unanswered'); add(hot, 'hot'); add(due, 'due');
   Object.keys(box).forEach(function (p) {
     var b = box[p], parts = [];
-    if (b.unanswered.length) parts.push('*⚠️ Waiting for a reply:*\n' + b.unanswered.map(function (l) { return '• ' + label_(l); }).join('\n'));
+    function cap(arr, fn) {   // a long list is cut, so one message never becomes a page
+      var lines = arr.slice(0, 25).map(fn);
+      if (arr.length > 25) lines.push('…and ' + (arr.length - 25) + ' more (app > Today)');
+      return lines.join('\n');
+    }
+    if (b.unanswered.length) parts.push('*⚠️ Waiting for a reply:*\n' + cap(b.unanswered, function (l) { return '• ' + label_(l); }));
     if (b.hot.length) parts.push('*🔥 Hot leads not contacted yet (>' + settingNum_('HOT_LEAD_SLA_HOURS') + 'h):*\n' +
-                                 b.hot.map(function (l) { return '• ' + label_(l); }).join('\n'));
-    if (b.due.length) parts.push('*📅 Follow-up due now:*\n' + b.due.map(function (l) {
+                                 cap(b.hot, function (l) { return '• ' + label_(l); }));
+    if (b.due.length) parts.push('*📅 Follow-up due now:*\n' + cap(b.due, function (l) {
       return '• ' + label_(l) + (l['Follow-up Note'] ? ' - ' + l['Follow-up Note'] : '');
-    }).join('\n'));
-    if (parts.length) teamPing_(p, parts.join('\n\n') + '\n\n_Reply DONE <number> after you call. HELP for commands._', box[p].hot[0] || box[p].unanswered[0] || box[p].due[0], !!b.hot.length);
+    }));
+    if (parts.length) teamPing_(p, parts.join('\n\n') + '\n\n_Reply DONE <number> after you call. HELP for commands._', box[p].hot[0] || box[p].unanswered[0] || box[p].due[0], false, 'H');
   });
   refreshBoard_();
   return { unanswered: unanswered.length, hot_overdue: hot.length, follow_ups_due: due.length };
