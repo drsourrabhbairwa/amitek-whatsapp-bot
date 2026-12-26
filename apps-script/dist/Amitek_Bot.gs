@@ -55,8 +55,11 @@ var DEFAULT_SETTINGS = {
   HUMAN_TAKEOVER_HOURS: '12',
   QUIET_DAYS: '3',
   WORK_HOURS: '9-20',                // team reminders go out only between these India hours; urgent (hot) alerts ignore it
-  REMINDER_MINUTES: '20',            // gap between reminders to the team for a lead nobody has contacted
-  REMINDER_MAX: '6',                 // reminders per lead, then the main salesperson is told once
+  ALERT_MODE: 'twice',               // twice = the team gets one lead update at each ALERT_HOURS time, nothing in between; live = old way (instant alerts + reminders)
+  ALERT_HOURS: '10,17',              // India hours for the team updates in twice mode (10,17 = 10 AM and 5 PM). Run setup again after a change
+  HOT_ALERT_NOW: 'false',            // true (twice mode) = a new HOT lead is still sent to the team at once, one message only
+  REMINDER_MINUTES: '20',            // live mode: gap between reminders to the team for a lead nobody has contacted
+  REMINDER_MAX: '6',                 // live mode: reminders per lead, then the main salesperson is told once
   ALERT_TEMPLATE: 'team_lead_alert', // type none to turn off. Utility template used to reach a team member whose 24-hour WhatsApp window is closed ({{1}} team, {{2}} customer, {{3}} number)
   ALERT_TEMPLATE_LANG: 'en',
   DAILY_SUMMARY_HOUR: '9',
@@ -893,10 +896,35 @@ function categoriesOf_(phone) {
   return Object.keys(r).filter(function (c) { return r[c].indexOf(phone) >= 0; });
 }
 function alertLead_(lead, text, urgent) {
-  if (typeof tgAlert_ === 'function') tgAlert_(text);
   var to = recipientsFor_(lead);
+  if (twiceMode_() && !(urgent && isOn_(setting_('HOT_ALERT_NOW')))) {  // twice mode: kept for the next team update
+    if (typeof tgAlert_ === 'function') holdAlert_('TG', text, lead);
+    to.forEach(function (p) { holdAlert_(p, text, lead); });
+    return;
+  }
+  if (typeof tgAlert_ === 'function') tgAlert_(text);
   if (!to.length) { console.warn('No team number set; alert: ' + text); return; }
   to.forEach(function (p) { teamPing_(p, text, lead, urgent); });
+}
+
+// ---- twice mode: team alerts are kept and sent together at ALERT_HOURS (e.g. 10 AM and 5 PM)
+function twiceMode_() { return String(setting_('ALERT_MODE') || 'twice').trim().toLowerCase() !== 'live'; }
+function alertHours_() {
+  var hrs = String(setting_('ALERT_HOURS') || '').split(/[,;\s]+/).map(function (x) { return parseInt(x, 10); })
+      .filter(function (h, i, a) { return h >= 0 && h <= 23 && a.indexOf(h) === i; }).sort(function (a, b) { return a - b; });
+  return hrs.length ? hrs : [10, 17];
+}
+function holdAlert_(key, text, lead) {
+  var props = PropertiesService.getScriptProperties(), held = [];
+  try { held = JSON.parse(props.getProperty('HELDALERT_' + key) || '[]'); } catch (err) { held = []; }
+  held.push({ t: String(text).slice(0, 600), n: lead ? String(lead['Name'] || lead['Business'] || '') : '', p: lead ? String(lead['Phone'] || '') : '' });
+  props.setProperty('HELDALERT_' + key, JSON.stringify(held.slice(-25)));
+}
+function takeHeld_(key) {
+  var props = PropertiesService.getScriptProperties(), held = [];
+  try { held = JSON.parse(props.getProperty('HELDALERT_' + key) || '[]'); } catch (err) { held = []; }
+  props.deleteProperty('HELDALERT_' + key);
+  return held;
 }
 
 // ---- reaching team members on WhatsApp: working hours, the 24-hour window, and the Utility-template fallback
@@ -957,6 +985,7 @@ function teamFlushHeld_(phone) {
 /** Every 10 minutes: a handed-over lead nobody has contacted gets a reminder every REMINDER_MINUTES, up to REMINDER_MAX,
  *  in working hours (hot leads at any hour). After the last one the main salesperson is told once. */
 function reminderTick() {
+  if (twiceMode_()) return { reminders: 0, escalated: 0, off: true };  // twice mode: no repeat reminders
   var now = new Date(Date.now()), open = workOpen_(now), props = PropertiesService.getScriptProperties();
   var st = {}; try { st = JSON.parse(props.getProperty('REMINDERS') || '{}') || {}; } catch (err) { st = {}; }
   var gap = settingNum_('REMINDER_MINUTES') * 60000, max = settingNum_('REMINDER_MAX'), sent = 0, escalated = 0;
@@ -1042,6 +1071,13 @@ function hourlyCheck() {
     });
   }
   add(unanswered, 'unanswered'); add(hot, 'hot'); add(due, 'due');
+  if (twiceMode_()) {  // twice mode: nothing is sent now; chats waiting for a reply go in the next team update
+    Object.keys(box).forEach(function (p) {
+      box[p].unanswered.forEach(function (l) { holdAlert_(p, '⚠️ Waiting for a reply: ' + label_(l), l); });
+    });
+    refreshBoard_();
+    return { unanswered: unanswered.length, hot_overdue: hot.length, follow_ups_due: due.length };
+  }
   Object.keys(box).forEach(function (p) {
     var b = box[p], parts = [];
     if (b.unanswered.length) parts.push('*⚠️ Waiting for a reply:*\n' + b.unanswered.map(function (l) { return '• ' + label_(l); }).join('\n'));
@@ -1107,13 +1143,40 @@ function pendingReport_(cats) {
   return lines.join('\n');
 }
 
+/** The team update. Live mode: once a day at DAILY_SUMMARY_HOUR. Twice mode: at each ALERT_HOURS time, with every
+ *  alert kept since the last update (new leads, replies, chats waiting) and the pending list. */
 function dailySummary() {
+  if (!twiceMode_()) {
+    teamPhones_().forEach(function (p) {
+      var cats = categoriesOf_(p);
+      waText_(p, (cats.length ? '_Your leads: ' + cats.join(', ') + '_\n' : '') + pendingReport_(cats));
+    });
+    refreshBoard_();
+    weeklyLearn_();
+    return;
+  }
+  var tg = takeHeld_('TG');
+  if (tg.length && typeof tgAlert_ === 'function') tgAlert_(heldText_(tg));
   teamPhones_().forEach(function (p) {
+    var held = takeHeld_(p);
+    if (teamStopped_(p)) return;
     var cats = categoriesOf_(p);
-    waText_(p, (cats.length ? '_Your leads: ' + cats.join(', ') + '_\n' : '') + pendingReport_(cats));
+    var report = (cats.length ? '_Your leads: ' + cats.join(', ') + '_\n' : '') + pendingReport_(cats);
+    var text = held.length ? heldText_(held) + '\n\n' + report : report;
+    var first = held.filter(function (h) { return h.p; })[0];
+    var lead = first ? { Name: first.n || 'a customer', Phone: first.p } : null;
+    if (text.length <= 4000) { teamPing_(p, text, lead, true); return; }
+    teamPing_(p, heldText_(held), lead, true);  // too long for one WhatsApp message: new items first, then the list
+    waText_(p, report);
   });
   refreshBoard_();
-  weeklyLearn_();
+  var h = new Date(Date.now() + IST_MS).getUTCHours();
+  if (h <= alertHours_()[0]) weeklyLearn_();  // once a day, at the first update
+}
+function heldText_(held) {
+  var head = '*🔔 New since the last update (' + held.length + ')*';
+  var body = held.map(function (x) { return x.t; }).join('\n\n―――\n\n');
+  return (head + '\n\n' + body).slice(0, 3900);
 }
 
 var HELP = '*Lead commands* (send to this number):\n' +
@@ -1222,9 +1285,11 @@ function setup() {
     if (['hourlyCheck', 'dailySummary', 'reminderTick'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('hourlyCheck').timeBased().everyHours(1).create();
-  ScriptApp.newTrigger('reminderTick').timeBased().everyMinutes(10).create();
-  ScriptApp.newTrigger('dailySummary').timeBased().atHour(settingNum_('DAILY_SUMMARY_HOUR')).everyDays(1)
-      .inTimezone('Asia/Kolkata').create();
+  var twice = twiceMode_();
+  if (!twice) ScriptApp.newTrigger('reminderTick').timeBased().everyMinutes(10).create();  // twice mode: no reminders
+  (twice ? alertHours_() : [settingNum_('DAILY_SUMMARY_HOUR')]).forEach(function (h) {
+    ScriptApp.newTrigger('dailySummary').timeBased().atHour(h).everyDays(1).inTimezone('Asia/Kolkata').create();
+  });
   if (typeof ownersSetup === 'function') ownersSetup();  // Owners.gs: Employees + Lead Owners tabs
   refreshBoard_();
   console.log('Setup done. Open the Amitek app, paste the web app link and choose a PIN.');

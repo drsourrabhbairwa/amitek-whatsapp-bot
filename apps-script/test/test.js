@@ -36,10 +36,53 @@ const tests = {
     const env = load({ props: {} });
     ['Leads', 'Messages', 'Log', 'Knowledge', 'Settings', 'Board', 'Webhook Log'].forEach(t => assert(env.sheets[t], t));
     assert(env.props.WEBHOOK_SECRET && env.props.WEBHOOK_SECRET.length > 8);
-    assert.deepStrictEqual(env.triggers.map(t => t.getHandlerFunction()).sort(), ['dailySummary', 'hourlyCheck', 'reminderTick']);
+    // a new sheet starts in twice mode: hourly bookkeeping plus the 10 AM and 5 PM team updates, no 10-minute reminders
+    assert.deepStrictEqual(env.triggers.map(t => t.getHandlerFunction()).sort(), ['dailySummary', 'dailySummary', 'hourlyCheck']);
     env.ctx.setup();  // re-running does not duplicate triggers or settings
     assert.strictEqual(env.triggers.length, 3);
     assert.strictEqual(env.sheets['Settings'].rows.filter(r => r[0] === 'BOT_MODE').length, 1);
+  },
+  'twice mode: live setup still makes the reminder trigger; twice setup removes it'() {
+    const env = load(BASE);  // tests default to live mode
+    env.ctx.setup();
+    assert.deepStrictEqual(env.triggers.map(t => t.getHandlerFunction()).sort(), ['dailySummary', 'hourlyCheck', 'reminderTick']);
+    const row = env.sheets['Settings'].rows.find(r => r[0] === 'ALERT_MODE'); row[1] = 'twice';
+    env.sheets['Settings'].rows.find(r => r[0] === 'ALERT_HOURS')[1] = '11, 18, 99, 11';
+    env.ctx.settingsCache_ = null; env.ctx.setup();
+    assert.deepStrictEqual(env.triggers.map(t => t.getHandlerFunction()).sort(), ['dailySummary', 'dailySummary', 'hourlyCheck']);
+    assert.deepStrictEqual(Array.from(env.ctx.alertHours_()), [11, 18]);
+  },
+  'twice mode: no instant alerts, no reminders, one update with everything kept'() {
+    const TEAM = '919800000099';
+    const env = load(Object.assign({}, BASE, { settings: { SEND_ENABLED: 'true', SALES_WHATSAPP: TEAM, ALERT_MODE: 'twice', ALERT_HOURS: '10,17' },
+      claude: [tool('handoff_to_sales', { reason: 'wants price', summary: 'Terrace 800 sq ft', priority: 'hot' }), say('Ji 🙏')] }));
+    post(env, payload([text(CUST, 'rate batao, call karo')]));
+    assert.strictEqual(texts(env).filter(m => m.to === TEAM).length, 0, 'no alert at once');
+    assert(lead(env, CUST)['Handoff At'], 'lead still handed over');
+    // reminders never go out
+    const realNow = Date.now;
+    Date.now = () => realNow() + 3 * 3600000;
+    const rt = env.ctx.reminderTick();
+    assert.strictEqual(rt.reminders, 0);
+    env.ctx.hourlyCheck();
+    assert.strictEqual(texts(env).filter(m => m.to === TEAM).length, 0, 'hourly check sends nothing');
+    Date.now = realNow;
+    // the update carries the kept alert and the pending list, then the queue is empty
+    env.ctx.dailySummary();
+    const got = texts(env).filter(m => m.to === TEAM);
+    assert.strictEqual(got.length, 1, JSON.stringify(got));
+    assert(got[0].text.includes('New since the last update (1)') && got[0].text.includes('HOT LEAD') && got[0].text.includes('Hot - call first'));
+    env.ctx.dailySummary();
+    const again = texts(env).filter(m => m.to === TEAM);
+    assert.strictEqual(again.length, 2); assert(!again[1].text.includes('New since the last update'), 'kept alerts are sent once');
+  },
+  'twice mode: HOT_ALERT_NOW sends a hot lead at once, one message only'() {
+    const TEAM = '919800000099';
+    const env = load(Object.assign({}, BASE, { settings: { SEND_ENABLED: 'true', SALES_WHATSAPP: TEAM, ALERT_MODE: 'twice', HOT_ALERT_NOW: 'true' },
+      claude: [tool('handoff_to_sales', { reason: 'r', summary: 's', priority: 'hot' }), say('Ji 🙏')] }));
+    post(env, payload([text(CUST, 'call me')]));
+    assert.strictEqual(texts(env).filter(m => m.to === TEAM && m.text.includes('HOT LEAD')).length, 1);
+    assert.strictEqual(env.ctx.reminderTick().reminders, 0);
   },
   'wrong webhook key does nothing'() {
     const env = load(BASE);
