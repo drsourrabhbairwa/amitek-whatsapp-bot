@@ -94,6 +94,8 @@ existing numbers are left as they are. Groups are ignored, strangers get no data
 
 Each employee sends bulk WhatsApp from BlueTick to their own numbers. Give the bot each list once. Easiest: app > **Settings > Employees and their leads**. Type the employee's name and their own WhatsApp number, paste their numbers in any format (one per line, with commas, with or without +91) and tap Save; the screen shows how many numbers each employee has and how many are also in another list.
 
+**Editing later.** Tap **Edit** beside an employee to change their name or WhatsApp number (the new name is also put on their leads), see their numbers (search by number or name, 100 per page, filter "Only his own" or "Duplicates only"), and fix them: tick numbers (or "Apply to all that match") and **Give to** another employee, **Keep with first owner** (clears a duplicate from the other lists), or **Remove from this list** (a number also in another list goes to that employee, otherwise it is deleted). **Delete employee** takes all of their numbers off the same way. Leads, chats and the sheet's Leads tab are never deleted by these buttons.
+
 The same thing by command, in the app's Chat screen (or on WhatsApp from the main salesperson's number):
 
 ```

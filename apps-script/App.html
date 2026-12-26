@@ -173,7 +173,7 @@
     border-radius: 10px; font-size: 14px; z-index: 20; max-width: calc(100% - 32px); box-shadow: 0 4px 16px rgba(0,0,0,.2); }
   #toast.err { background: #b3261e; }
   .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 15; display: flex; align-items: flex-end; }
-  .sheet { background: var(--card); width: 100%; max-width: 720px; margin: 0 auto; border-radius: 18px 18px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); }
+  .sheet { background: var(--card); width: 100%; max-width: 720px; margin: 0 auto; border-radius: 18px 18px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); max-height: 92vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
   .sheet h3 { margin: 0 0 10px; font-size: 16px; }
   .pin { max-width: 320px; margin: 18vh auto 0; text-align: center; padding: 0 16px; }
   .pin .logo { width: 60px; height: 60px; border-radius: 16px; background: linear-gradient(135deg, var(--brand), var(--brand2)); color: #fff; display: grid; place-items: center;
@@ -248,6 +248,7 @@
     #toast { bottom: 28px; left: calc(50% + 116px); }
     .sheet-bg { align-items: center; justify-content: center; }
     .sheet { max-width: 520px; border-radius: 18px; padding: 22px; }
+    .sheet.wide { max-width: 760px; }
   }
   @media (min-width: 1500px) { main { max-width: 1280px; } .lgrid { grid-template-columns: 380px minmax(0, 1fr); } }
 </style>
@@ -1039,7 +1040,7 @@ function saveLead(btn) {
   call('edit', { phone: S.lead.card.phone, fields: f }).then(afterAction).catch(function (e) { btn.disabled = false; fail(e); });
 }
 
-function openSheet(html) { $('sheet').innerHTML = html; $('sheetBg').classList.remove('hidden'); }
+function openSheet(html, wide) { $('sheet').innerHTML = html; $('sheet').classList.toggle('wide', !!wide); $('sheetBg').classList.remove('hidden'); }
 function closeSheet() { $('sheetBg').classList.add('hidden'); }
 function laterSheet() {
   openSheet('<h3>Follow up later</h3><div class="chips">' + [1, 2, 3, 7, 15, 30].map(function (n) {
@@ -1263,7 +1264,7 @@ function renderOwners(list) {
     (list.length ? list.map(function (e, i) {
       return '<div class="switch" style="margin-top:8px"><div><b>' + esc(e.name) + '</b><small>' + (e.phone ? '+' + esc(e.phone) : 'no WhatsApp saved: alerts go to the main salesperson') +
         '</small></div><div style="text-align:right"><b>' + e.numbers + '</b> numbers' + (e.duplicates ? '<small style="color:var(--due)">' + e.duplicates + ' also in another list</small>' : '') +
-        '<div><a href="#" onclick="ownFill(' + i + ');return false">add numbers</a></div></div></div>';
+        '<div><a href="#" onclick="ownEdit(' + i + ');return false"><b>Edit</b></a> · <a href="#" onclick="ownFill(' + i + ');return false">add numbers</a></div></div></div>';
     }).join('') : '<div class="info" style="margin-top:8px">No employees yet.</div>') +
     '<label>Employee name</label><input id="o_name" type="text" autocapitalize="words" placeholder="e.g. Rajat">' +
     '<label>Their own WhatsApp number (alerts go here)</label><input id="o_phone" type="tel" placeholder="98xxxxxxxx">' +
@@ -1288,6 +1289,100 @@ function removeOwnerNumbers(btn) {
   btn.disabled = true;
   call('ownersRemove', { numbers: t }).then(function (r) { var out = r.message; renderOwners(r.employees); $('o_out').textContent = out; toast('Done'); })
     .catch(function (e) { btn.disabled = false; fail(e); });
+}
+// ---- edit one employee: name, WhatsApp number, and their numbers (search, give to another, keep, remove), or delete them
+function ownEdit(i) {
+  var e = S.ownList[i];
+  S.oe = { name: e.name, q: '', scope: 'all', page: 0, pages: 1, total: 0, sel: {}, all: false, rows: [] };
+  openSheet('<h3 id="oe_title">' + esc(e.name) + '</h3><div class="form">' +
+    '<label>Name</label><input id="oe_name" type="text" autocapitalize="words" value="' + esc(e.name) + '">' +
+    '<label>Their own WhatsApp number (alerts go here)</label><input id="oe_phone" type="tel" value="' + esc(String(e.phone || '').replace(/^91/, '')) + '" placeholder="98xxxxxxxx">' +
+    '<button class="btn" style="width:100%;margin-top:10px" onclick="ownSaveEmp(this)">Save name and number</button>' +
+    '<h2 style="margin-top:18px">Numbers <span id="oe_count" class="info"></span></h2>' +
+    '<div class="row"><input id="oe_q" type="text" placeholder="Search a number or a name">' +
+    '<select id="oe_scope" onchange="ownScope(this.value)"><option value="all">All</option><option value="own">Only his own</option><option value="dup">Duplicates only</option></select></div>' +
+    '<div id="oe_list" style="margin-top:8px"></div><div id="oe_nav"></div><div id="oe_acts"></div>' +
+    '<div id="oe_msg" class="plan info" style="margin-top:10px"></div>' +
+    '<div class="row" style="margin-top:14px"><button class="btn red" onclick="ownDelete()">Delete employee</button><button class="btn ghost" onclick="closeSheet()">Close</button></div></div>', true);
+  $('oe_q').addEventListener('input', function () {
+    var o = S.oe; clearTimeout(ownEdit.h);
+    ownEdit.h = setTimeout(function () { o.q = $('oe_q').value; o.page = 0; o.all = false; ownLoadList(); }, 350);
+  });
+  ownLoadList();
+}
+function ownScope(v) { var o = S.oe; o.scope = v; o.page = 0; o.all = false; ownLoadList(); }
+function ownLoadList() {
+  var o = S.oe; if (!$('oe_list')) return;
+  $('oe_list').innerHTML = '<div class="loading">Loading…</div>';
+  call('ownersList', { name: o.name, q: o.q, scope: o.scope, page: o.page }).then(function (r) {
+    if (S.oe !== o || !$('oe_list')) return;
+    o.rows = r.rows; o.total = r.total; o.pages = r.pages; o.page = r.page; ownRenderList();
+  }).catch(fail);
+}
+function ownRenderList() {
+  var o = S.oe, me = o.name.toLowerCase();
+  $('oe_count').textContent = '(' + o.total + ' match)';
+  $('oe_list').innerHTML = o.rows.length ? o.rows.map(function (r, i) {
+    var mine = r.owner.toLowerCase() === me;
+    var tag = mine ? (r.also.length ? '<span class="badge b-Overdue">also in ' + esc(r.also.join(', ')) + '</span>' : '')
+                   : '<span class="badge b-Waiting">owned by ' + esc(r.owner) + '</span>';
+    return '<label class="check" style="margin:0;padding:8px 0;border-bottom:1px solid var(--line);align-items:center">' +
+      '<input type="checkbox"' + (o.sel[r.phone] ? ' checked' : '') + ' onchange="ownTog(' + i + ',this.checked)">' +
+      '<span style="flex:1;min-width:0;word-break:break-word">+' + esc(r.phone) + (r.name ? ' · ' + esc(r.name) : '') + '</span>' + tag + '</label>';
+  }).join('') : '<div class="empty">No numbers match</div>';
+  $('oe_nav').innerHTML = o.pages > 1 ?
+    '<div class="row" style="margin-top:8px;align-items:center"><button class="btn ghost"' + (o.page <= 0 ? ' disabled' : '') + ' onclick="ownPage(-1)">‹ Back</button>' +
+    '<div class="info" style="text-align:center">Page ' + (o.page + 1) + ' of ' + o.pages + '</div>' +
+    '<button class="btn ghost"' + (o.page >= o.pages - 1 ? ' disabled' : '') + ' onclick="ownPage(1)">Next ›</button></div>' : '';
+  var others = (S.ownList || []).filter(function (e) { return e.name.toLowerCase() !== me; });
+  $('oe_acts').innerHTML = '<div class="card" style="margin-top:10px"><div class="info"><b id="oe_sel">' + ownCount() + '</b> selected</div>' +
+    '<div class="row" style="margin-top:6px"><button class="btn ghost" onclick="ownSelPage()">Tick this page</button><button class="btn ghost" onclick="ownSelNone()">Clear ticks</button></div>' +
+    '<label class="check"><input type="checkbox"' + (o.all ? ' checked' : '') + ' onchange="ownAll(this.checked)"><span>Apply to <b>all ' + o.total + '</b> numbers that match, not only the ticked ones' +
+    '<small>Giving or keeping then touches only his own numbers, unless "Duplicates only" is chosen.</small></span></label>' +
+    (others.length ? '<div class="row" style="margin-top:10px"><select id="oe_to">' + others.map(function (e) { return '<option>' + esc(e.name) + '</option>'; }).join('') +
+      '</select><button class="btn" onclick="ownGive(this)">Give to</button></div>' : '<div class="info" style="margin-top:8px">Add another employee to give numbers to.</div>') +
+    '<div class="row" style="margin-top:8px"><button class="btn ghost" onclick="ownKeep(this)">Keep with first owner</button>' +
+    '<button class="btn red" onclick="ownRemoveSel(this)">Remove from this list</button></div>' +
+    '<div class="info" style="margin-top:6px">"Keep with first owner" clears the duplicate from the other lists. "Remove" hands a shared number to the other employee, or deletes it if nobody else has it.</div></div>';
+}
+function ownCount() { var o = S.oe; return o.all ? o.total : Object.keys(o.sel).length; }
+function ownTog(i, on) { var o = S.oe, p = o.rows[i].phone; if (on) o.sel[p] = true; else delete o.sel[p]; $('oe_sel').textContent = ownCount(); }
+function ownSelPage() { var o = S.oe; o.rows.forEach(function (r) { o.sel[r.phone] = true; }); ownRenderList(); }
+function ownSelNone() { var o = S.oe; o.sel = {}; o.all = false; ownRenderList(); }
+function ownAll(on) { S.oe.all = on; $('oe_sel').textContent = ownCount(); }
+function ownPage(d) { var o = S.oe; o.page += d; ownLoadList(); }
+function ownPayload() {
+  var o = S.oe, keys = Object.keys(o.sel);
+  if (o.all) return { name: o.name, scope: o.scope, q: o.q, all: true };
+  if (!keys.length) { toast('Tick some numbers first, or tick "Apply to all"', true); return null; }
+  return { name: o.name, numbers: keys };
+}
+function ownRun(btn, action, extra, ask) {
+  var p = ownPayload(); if (!p) return;
+  if (!confirm(ask.replace('{n}', ownCount()))) return;
+  Object.keys(extra || {}).forEach(function (k) { p[k] = extra[k]; });
+  btn.disabled = true; $('oe_msg').textContent = 'Working… this can take a few seconds.';
+  call(action, p).then(function (r) {
+    btn.disabled = false; S.oe.sel = {}; S.oe.all = false;
+    renderOwners(r.employees); if ($('oe_msg')) $('oe_msg').textContent = r.message.replace(/\*/g, ''); toast('Done'); ownLoadList();
+  }).catch(function (e) { btn.disabled = false; if ($('oe_msg')) $('oe_msg').textContent = ''; fail(e); });
+}
+function ownGive(btn) { var to = $('oe_to').value; ownRun(btn, 'ownersGive', { to: to }, 'Give {n} numbers to ' + to + '? They will belong to ' + to + ' from now on.'); }
+function ownKeep(btn) { ownRun(btn, 'ownersKeep', {}, 'Clear the duplicate on {n} numbers? Each stays only with the employee who had it first.'); }
+function ownRemoveSel(btn) { ownRun(btn, 'ownersRemoveFrom', {}, 'Take {n} numbers off ' + S.oe.name + '\'s list?'); }
+function ownSaveEmp(btn) {
+  var o = S.oe, nu = $('oe_name').value.trim(); btn.disabled = true;
+  call('ownersEdit', { name: o.name, newName: nu, phone: $('oe_phone').value.trim() }).then(function (r) {
+    btn.disabled = false; o.name = r.name; $('oe_title').textContent = r.name;
+    renderOwners(r.employees); $('oe_msg').textContent = r.message.replace(/\*/g, ''); toast('Saved'); ownLoadList();
+  }).catch(function (e) { btn.disabled = false; fail(e); });
+}
+function ownDelete() {
+  var o = S.oe, e = (S.ownList || []).filter(function (x) { return x.name === o.name; })[0] || { numbers: 0 };
+  if (!confirm('Delete ' + o.name + '? Their ' + e.numbers + ' numbers are taken off (a number also in another list goes to that employee). Leads and chats stay as they are.')) return;
+  call('ownersDelete', { name: o.name, confirm: true }).then(function (r) {
+    closeSheet(); renderOwners(r.employees); toast(r.message.replace(/\*/g, ''));
+  }).catch(fail);
 }
 function loadPlaybook() {
   call('playbook').then(function (r) {

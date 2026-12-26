@@ -1302,6 +1302,63 @@ const tests = {
     assert(/1 number removed/.test(cmd('REMOVE 9811110002')));
     assert(/not in any employee/.test(cmd('WHO 9811110002')));
   },
+  'edit employees: rename, search, give, keep, remove (the next list takes over), delete'() {
+    const env = load(BASE);
+    const api = (a, x) => JSON.parse(env.ctx.api('123456', a, JSON.stringify(x || {})));
+    const ph = n => '91981111' + n;
+    api('ownersSave', { name: 'Rajat', phone: '9800000011', numbers: '9811110001\n9811110002\n9811110003' });
+    api('ownersSave', { name: 'Amit', phone: '9800000012', numbers: '9811110002\n9811110003\n9811110004' });
+    // Rajat owns 0001-0003 (0002 and 0003 also in Amit's list); Amit owns 0004
+    upsert(env, ph('0001'), { Name: 'Ramesh', Business: 'Shree Paints', 'Assigned To': 'Rajat' });
+    let l = api('ownersList', { name: 'Rajat' });
+    assert.strictEqual(l.total, 3);
+    assert.deepStrictEqual(l.rows.find(r => r.phone === ph('0001')).name, 'Ramesh (Shree Paints)');
+    assert.strictEqual(api('ownersList', { name: 'Amit' }).total, 3);                    // his own one + the two he shares
+    assert.strictEqual(api('ownersList', { name: 'Amit', scope: 'own' }).total, 1);
+    l = api('ownersList', { name: 'Amit', scope: 'dup' });
+    assert.strictEqual(l.total, 2); assert(l.rows.every(r => r.owner === 'Rajat' && r.also.indexOf('Amit') >= 0));
+    assert.strictEqual(api('ownersList', { name: 'Rajat', q: '0002' }).total, 1);
+    assert.strictEqual(api('ownersList', { name: 'Rajat', q: 'shree' }).total, 1);       // search by name
+    // rename and change the WhatsApp number
+    assert(api('ownersEdit', { name: 'Rajat', newName: 'Amit' }).error, 'name already used');
+    assert(api('ownersEdit', { name: 'Rajat', newName: 'Rajat', phone: '9800000012' }).error, 'number already used');
+    assert(api('ownersEdit', { name: 'Rajat', newName: 'R2', phone: '123' }).error);
+    let r = api('ownersEdit', { name: 'Rajat', newName: 'Rajesh', phone: '9800000099' });
+    assert.strictEqual(r.name, 'Rajesh');
+    assert.deepStrictEqual(r.employees.find(e => e.name === 'Rajesh'), { name: 'Rajesh', phone: '919800000099', numbers: 3, duplicates: 2 });
+    assert(!r.employees.find(e => e.name === 'Rajat'));
+    assert.strictEqual(lead(env, ph('0001'))['Assigned To'], 'Rajesh');
+    assert.strictEqual(env.ctx.ownerOf_(ph('0002')).name, 'Rajesh');
+    assert.strictEqual(env.ctx.ownerOf_(ph('0002')).also, 'Amit');
+    // give one number to Amit; Amit then keeps the duplicates he already shares
+    r = api('ownersGive', { to: 'Amit', numbers: [ph('0001')] });
+    assert(/1 number now belong/.test(r.message), r.message);
+    assert.strictEqual(env.ctx.ownerOf_(ph('0001')).name, 'Amit');
+    assert(api('ownersGive', { to: 'Nobody', numbers: [ph('0001')] }).error);
+    assert(api('ownersGive', { to: 'Amit', numbers: [] }).error, 'nothing selected');
+    r = api('ownersKeep', { name: 'Rajesh', scope: 'dup', all: true });
+    assert(/2 duplicates cleared/.test(r.message), r.message);
+    assert.strictEqual(api('ownersList', { name: 'Amit', scope: 'dup' }).total, 0);
+    // a number in two lists: taking it off the owner hands it to the other employee; a lone one is deleted
+    api('ownersSave', { name: 'Zed', phone: '9800000013', numbers: '9811110004\n9811110009' });
+    assert.strictEqual(env.ctx.ownerOf_(ph('0004')).also, 'Zed');
+    r = api('ownersRemoveFrom', { name: 'Amit', numbers: [ph('0004'), ph('0001')] });
+    assert(/2 numbers taken off Amit/.test(r.message) && /1 now belong/.test(r.message), r.message);
+    assert.strictEqual(env.ctx.ownerOf_(ph('0004')).name, 'Zed');
+    assert.strictEqual(env.ctx.ownerOf_(ph('0001')), null);
+    // "all that match" works across pages and only touches his own unless duplicates are chosen
+    r = api('ownersGive', { to: 'Amit', name: 'Zed', all: true, scope: 'own' });
+    assert(/2 numbers now belong to Amit/.test(r.message), r.message);
+    assert.strictEqual(r.employees.find(e => e.name === 'Zed').numbers, 0);
+    // delete: needs confirm, takes their numbers off, removes the employee
+    assert(api('ownersDelete', { name: 'Amit' }).error);
+    r = api('ownersDelete', { name: 'Amit', confirm: true });
+    assert(!r.employees.find(e => e.name === 'Amit'));
+    assert.strictEqual(env.ctx.ownerOf_(ph('0004')), null);
+    assert.strictEqual(env.ctx.ownerOf_(ph('0002')).name, 'Rajesh');                     // Amit only shared it
+    assert.strictEqual(api('ownersStatus').employees.map(e => e.name).sort().join(), 'Rajesh,Zed');
+    assert.strictEqual(env.sheets['Lead Owners'].rows.slice(1).filter(x => x[0]).length, 2);  // the tab holds only what is left
+  },
   'app screen: employee + pasted list in any format, duplicates shown, remove'() {
     const env = load(BASE);
     const api = (a, x) => JSON.parse(env.ctx.api('123456', a, JSON.stringify(x || {})));

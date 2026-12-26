@@ -18,7 +18,12 @@ function makeSheet(name) {
         while (rows.length < r + i) rows.push([]);
         vr.forEach((v, j) => { rows[r - 1 + i][c - 1 + j] = v; });
       }),
-      setValue: v => { while (rows.length < r) rows.push([]); rows[r - 1][c - 1] = v; }
+      setValue: v => { while (rows.length < r) rows.push([]); rows[r - 1][c - 1] = v; },
+      clearContent() {  // like Sheets: cells become empty and trailing empty rows no longer count
+        for (let i = 0; i < nr; i++) if (rows[r - 1 + i]) for (let j = 0; j < nc; j++) rows[r - 1 + i][c - 1 + j] = '';
+        while (rows.length && rows[rows.length - 1].every(v => v === '' || v === undefined)) rows.pop();
+        return this;
+      }
     }),
     deleteRows: (start, n) => rows.splice(start - 1, n),
     deleteRow: r => rows.splice(r - 1, 1),

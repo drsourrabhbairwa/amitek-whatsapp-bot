@@ -550,7 +550,218 @@ function repliesTeach_(a) {
   return { message: 'Learned: messages that start like this are now ' + (to === 'auto' ? 'auto-replies' : 'real replies') };
 }
 
+// ===================================================================== edit employees and their numbers (app)
+/** Every number of the Lead Owners tab as {phone, emp (owner), also [names], added, by}. Rows of one number are merged:
+ *  the first row owns it, the others become "also in". */
+function ownerRows_() {
+  var sh = growSheet_(OWNER_SHEETS.owners, OWNER_COLS), last = sh.getLastRow();
+  var vals = last < 2 ? [] : sh.getRange(2, 1, last - 1, OWNER_COLS.length).getValues();
+  var out = [], at = {};
+  vals.forEach(function (v) {
+    var p = normPhone_(v[0]), emp = String(v[1] || '').trim();
+    if (!p || !emp) return;
+    var also = String(v[2] || '').split(/\s*,\s*/).filter(String), o = at[p];
+    if (!o) { o = at[p] = { phone: p, emp: emp, also: [], added: v[3], by: String(v[4] || '') }; out.push(o); }
+    else if (emp.toLowerCase() !== o.emp.toLowerCase()) also.push(emp);
+    also.forEach(function (x) {
+      if (x.toLowerCase() !== o.emp.toLowerCase() && !hasName_(o.also.join(','), x)) o.also.push(x);
+    });
+  });
+  return out;
+}
+
+/** Writes the rows back over the tab (new data first, then the leftover old rows are cleared, so a failure never loses the list). */
+function ownerRowsSave_(rows) {
+  var sh = growSheet_(OWNER_SHEETS.owners, OWNER_COLS), old = Math.max(sh.getLastRow() - 1, 0);
+  if (rows.length) {
+    sh.getRange(2, 1, rows.length, 1).setNumberFormat('@');
+    sh.getRange(2, 1, rows.length, OWNER_COLS.length).setValues(rows.map(function (r) {
+      return [r.phone, r.emp, r.also.join(', '), r.added === undefined ? '' : r.added, r.by];
+    }));
+  }
+  if (old > rows.length) sh.getRange(rows.length + 2, 1, old - rows.length, OWNER_COLS.length).clearContent();
+  ownerMapCache_ = null;
+}
+
+/** {phone: "Name (Business)"} of the leads, to show a name beside a number and to search by name. */
+function ownerLeadNames_() {
+  var m = {};
+  allLeadsCached_().forEach(function (l) {
+    var n = String(l['Name'] || '').trim(), b = String(l['Business'] || '').trim();
+    var t = n && b && n !== b ? n + ' (' + b + ')' : (n || b);
+    if (t) m[String(l['Phone'])] = t;
+  });
+  return m;
+}
+
+/** The numbers of one employee that match: scope all = owned or shared, own = owned, dup = in a duplicate; q = digits or a name. */
+function ownerMatch_(rows, name, scope, q, names) {
+  var key = String(name || '').toLowerCase(), qq = String(q || '').trim().toLowerCase(), digits = qq.replace(/\D/g, '');
+  var byNumber = /^[\d\s+\-]+$/.test(qq) && digits.length >= 3;
+  return rows.filter(function (r) {
+    var own = r.emp.toLowerCase() === key, shared = r.also.some(function (x) { return x.toLowerCase() === key; });
+    if (!own && !shared) return false;
+    if (scope === 'own' && !own) return false;
+    if (scope === 'dup' && !((own && r.also.length) || shared)) return false;
+    if (!qq) return true;
+    return byNumber ? r.phone.indexOf(digits) >= 0 : String(names[r.phone] || '').toLowerCase().indexOf(qq) >= 0;
+  });
+}
+
+/** The rows an action applies to: everything that matches the filter (a.all), or the numbers ticked in the list.
+ *  Moving or keeping with "all" never touches numbers other people own, unless the filter is the duplicates one. */
+function ownerPick_(rows, a, ownOnly) {
+  if (a.all) {
+    var scope = ownOnly && a.scope !== 'dup' ? 'own' : (a.scope || 'all');
+    return ownerMatch_(rows, a.name, scope, a.q, ownerLeadNames_());
+  }
+  var want = {};
+  (Array.isArray(a.numbers) ? a.numbers.map(function (x) { return String(x).replace(/\D/g, ''); }) : phonesIn_(a.numbers).phones)
+      .forEach(function (p) { want[p] = true; });
+  return rows.filter(function (r) { return want[r.phone]; });
+}
+
+/** Takes the number off this employee's list: the next employee in "also in" gets it, or it is deleted when nobody else has it. */
+function ownerTakeOff_(r, name) {
+  var key = String(name).toLowerCase();
+  if (r.emp.toLowerCase() === key) {
+    if (!r.also.length) return 'deleted';
+    r.emp = r.also.shift();
+    return 'handed over';
+  }
+  r.also = r.also.filter(function (x) { return x.toLowerCase() !== key; });
+  return 'removed';
+}
+
+function ownerCleanName_(s) { return String(s || '').replace(/[\s,:]+$/, '').trim(); }
+
+/** Renames the employee on every lead whose "Assigned To" shows the old name (one column read and written). */
+function renameAssigned_(from, to) {
+  var sh = sheet_(SHEETS.leads), last = sh.getLastRow(), col = LEAD_COLS.indexOf('Assigned To') + 1;
+  if (last < 2 || !col) return 0;
+  var rg = sh.getRange(2, col, last - 1, 1), vals = rg.getValues(), n = 0;
+  vals.forEach(function (v) { if (String(v[0]).toLowerCase() === String(from).toLowerCase()) { v[0] = to; n++; } });
+  if (n) rg.setValues(vals);
+  return n;
+}
+
 var OWNER_ACTIONS = {
+  /** One employee's numbers, a page at a time: {total, page, pages, rows: [{phone, owner, also, name}]}. */
+  ownersList: function (a) {
+    var rows = ownerRows_(), names = ownerLeadNames_(), size = 100;
+    var m = ownerMatch_(rows, a.name, a.scope || 'all', a.q, names);
+    var pages = Math.max(1, Math.ceil(m.length / size)), page = Math.min(Math.max(parseInt(a.page, 10) || 0, 0), pages - 1);
+    return { total: m.length, page: page, pages: pages, rows: m.slice(page * size, page * size + size).map(function (r) {
+      return { phone: r.phone, owner: r.emp, also: r.also, name: names[r.phone] || '' }; }) };
+  },
+  /** Renames an employee and/or changes their own WhatsApp number. */
+  ownersEdit: function (a) {
+    ownerMapCache_ = null; employeesCache_ = null;
+    var old = ownerCleanName_(a.name), nu = ownerCleanName_(a.newName || a.name), phone = String(a.phone || '').trim();
+    if (!old) return { error: 'Choose an employee' };
+    if (!nu || /[\d+]/.test(nu)) return { error: 'Type the employee name (letters only)' };
+    var emps = employees_(), oldKey = old.toLowerCase(), newKey = nu.toLowerCase(), p = '';
+    if (phone) {
+      p = normPhone_(phone);
+      if (!MOBILE_RE.test(p)) return { error: 'The WhatsApp number does not look right' };
+      var taken = Object.keys(emps).filter(function (k) { return k !== oldKey && emps[k].phone === p; })[0];
+      if (taken) return { error: '+' + p + ' is already saved for ' + emps[taken].name };
+    }
+    var rows = ownerRows_();
+    if (newKey !== oldKey && (emps[newKey] || rows.some(function (r) { return r.emp.toLowerCase() === newKey; }))) {
+      return { error: nu + ' is already an employee. Choose another name, or give the numbers to them (Give to) and delete this one.' };
+    }
+    var sh = growSheet_(OWNER_SHEETS.employees, EMPLOYEE_COLS), e = emps[oldKey];
+    if (e) {
+      if (nu !== e.name) sh.getRange(e.row, 1).setValue(nu);
+      if (p) sh.getRange(e.row, 2).setNumberFormat('@').setValue(p);
+    } else if (p) {
+      sh.appendRow([nu, '', new Date()]);
+      sh.getRange(sh.getLastRow(), 2).setNumberFormat('@').setValue(p);
+    }
+    employeesCache_ = null;
+    var moved = 0, assigned = 0;
+    if (nu !== old) {
+      rows.forEach(function (r) {
+        var hit = false;
+        if (r.emp.toLowerCase() === oldKey) { r.emp = nu; hit = true; }
+        r.also = r.also.map(function (x) { if (x.toLowerCase() === oldKey) { hit = true; return nu; } return x; });
+        if (hit) moved++;
+      });
+      if (moved) ownerRowsSave_(rows);
+      assigned = renameAssigned_(old, nu);
+    }
+    logChange_('', 'owners', 'Employee ' + old + (nu !== old ? ' renamed ' + nu : '') + (p ? ' -> +' + p : ''));
+    return { message: '✅ Saved. ' + nu + (p ? ' (+' + p + ')' : '') + (moved ? ': ' + moved + ' numbers and ' + assigned + ' leads now show the new name.' : '.'),
+             name: nu, employees: ownersOverview_() };
+  },
+  /** Gives the picked numbers (ticked, or all that match the filter) to another employee. */
+  ownersGive: function (a) {
+    ownerMapCache_ = null; employeesCache_ = null;
+    var to = employees_()[ownerCleanName_(a.to).toLowerCase()];
+    if (!to) return { error: 'Choose the employee to give them to' };
+    var rows = ownerRows_(), picked = ownerPick_(rows, a, true), key = to.name.toLowerCase(), n = 0;
+    if (!picked.length) return { error: 'Select the numbers first' };
+    picked.forEach(function (r) {
+      if (r.emp.toLowerCase() === key) return;
+      r.emp = to.name;
+      r.also = r.also.filter(function (x) { return x.toLowerCase() !== key; });
+      n++;
+    });
+    if (n) ownerRowsSave_(rows);
+    logChange_('', 'owners', 'Gave ' + n + ' numbers to ' + to.name);
+    return { message: '✅ ' + n + ' number' + (n === 1 ? '' : 's') + ' now belong to ' + to.name + '.' + (picked.length > n ? ' ' + (picked.length - n) + ' were already theirs.' : ''),
+             employees: ownersOverview_() };
+  },
+  /** Keeps the picked duplicate numbers with the employee who has them first, and clears them from the other lists. */
+  ownersKeep: function (a) {
+    ownerMapCache_ = null; employeesCache_ = null;
+    var rows = ownerRows_(), picked = ownerPick_(rows, a, true), n = 0;
+    if (!picked.length) return { error: 'Select the numbers first' };
+    picked.forEach(function (r) { if (r.also.length) { r.also = []; n++; } });
+    if (n) ownerRowsSave_(rows);
+    logChange_('', 'owners', 'Duplicates cleared on ' + n + ' numbers (kept with the first employee)');
+    return { message: '✅ ' + n + ' duplicate' + (n === 1 ? '' : 's') + ' cleared: each number stays only with the employee who had it first.' + (picked.length > n ? ' ' + (picked.length - n) + ' were not duplicates.' : ''),
+             employees: ownersOverview_() };
+  },
+  /** Takes the picked numbers off one employee's list. A number also in another list goes to that employee. */
+  ownersRemoveFrom: function (a) {
+    ownerMapCache_ = null; employeesCache_ = null;
+    var name = ownerCleanName_(a.name), rows = ownerRows_(), picked = ownerPick_(rows, a, false);
+    if (!picked.length) return { error: 'Select the numbers first' };
+    var gone = {}, del = 0, hand = 0, off = 0;
+    picked.forEach(function (r) {
+      var res = ownerTakeOff_(r, name);
+      if (res === 'deleted') { gone[r.phone] = true; del++; } else if (res === 'handed over') hand++; else off++;
+    });
+    ownerRowsSave_(rows.filter(function (r) { return !gone[r.phone]; }));
+    logChange_('', 'owners', 'Took ' + picked.length + ' numbers off ' + name);
+    return { message: '🗑 ' + picked.length + ' number' + (picked.length === 1 ? '' : 's') + ' taken off ' + name + '.' +
+                      (hand ? ' ' + hand + ' now belong to the other employee who also had them.' : '') +
+                      (off ? ' ' + off + ' were only shared with ' + name + '; they stay with their owner.' : ''),
+             employees: ownersOverview_() };
+  },
+  /** Deletes an employee and takes all of their numbers off (a number also in another list goes to that employee). */
+  ownersDelete: function (a) {
+    ownerMapCache_ = null; employeesCache_ = null;
+    var name = ownerCleanName_(a.name), key = name.toLowerCase();
+    if (!name) return { error: 'Choose an employee' };
+    if (a.confirm !== true) return { error: 'Confirm before deleting' };
+    var rows = ownerRows_(), gone = {}, n = 0, hand = 0;
+    rows.forEach(function (r) {
+      if (r.emp.toLowerCase() !== key && !r.also.some(function (x) { return x.toLowerCase() === key; })) return;
+      var res = ownerTakeOff_(r, name);
+      if (res === 'deleted') gone[r.phone] = true; else if (res === 'handed over') hand++;
+      n++;
+    });
+    if (n) ownerRowsSave_(rows.filter(function (r) { return !gone[r.phone]; }));
+    var e = employees_()[key];
+    if (e) growSheet_(OWNER_SHEETS.employees, EMPLOYEE_COLS).deleteRow(e.row);
+    employeesCache_ = null;
+    logChange_('', 'owners', 'Employee ' + name + ' deleted, ' + n + ' numbers taken off');
+    return { message: '🗑 ' + name + ' deleted, ' + n + ' numbers taken off' + (hand ? ' (' + hand + ' went to another employee who also had them)' : '') + '.',
+             employees: ownersOverview_() };
+  },
   repliesReport: function (a) { return repliesReport_(a || {}); },
   repliesExport: function (a) { return repliesExport_(a || {}); },
   repliesTeach: function (a) { return repliesTeach_(a || {}); },
