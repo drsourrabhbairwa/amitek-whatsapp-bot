@@ -111,6 +111,10 @@ ASSIGN Rajat 9811111111, 9822222222, 9833333333
 
 **Fixed reply.** With `FIXED_REPLY_ON` = true (Settings tab, the default) every customer message gets the fixed message (`FIXED_REPLY` in Code.gs) and the team is alerted; the AI does not answer customers. Set it to false to go back to the AI replies.
 
+## Leads by date (work on the latest replies)
+
+On the **Leads** screen, under the staff chips, pick what to work by: **Customer replied** (the customer's last message), **We sent** (our last message: bot, campaign or team) or **Any activity**; then **Today / Yesterday / Last 7 days / Last 30 days / Pick dates** (two calendar dates). The newest comes first, each card shows "Replied Today 12:45 PM" (or Sent / Active), and leads that never wrote (or were never messaged) are left out. It combines with the search box, status, staff chip and "Real customers" filters, and **Download this list** follows the same filter.
+
 ## Fewer alerts to employees (and lower WhatsApp charges)
 
 Alerts to employees are kept calm. What is sent, and the Settings-tab values that control it:

@@ -192,6 +192,12 @@ function searchLeads_(a) {
   var status = typeof a.status === 'string' ? a.status : '';   // anything but text (an old screen once sent an object) means no status filter
   var employee = String(a.employee || '').toLowerCase().trim();
   var reply = { real: 1, auto: 1, none: 1 }[a.reply] ? a.reply : '';
+  // Date filter: by = which date (in: customer's last message, out: our last message, any: last change of the lead), within
+  // [since, until); the newest comes first. Leads without that date (never wrote, never messaged) are left out.
+  var by = { 'in': 'Last Inbound', out: 'Last Outbound', any: 'Updated' }[a.by] || '';
+  var since = a.since ? new Date(a.since) : null, until = a.until ? new Date(a.until) : null;
+  if (since && isNaN(since.getTime())) since = null;
+  if (until && isNaN(until.getTime())) until = null;
   var all = allLeadsCached_();
   // Who owns a lead: the employee whose own list has its number (Lead Owners tab, same as the Employees section).
   // Counts cover every lead, so the staff chips show totals before any search.
@@ -210,6 +216,10 @@ function searchLeads_(a) {
       if (employee === 'unassigned' ? owner !== '' : owner !== employee) return false;
     }
     if (status && l['Status'] !== status) return false;
+    if (by) {
+      var t = asDate_(l[by]);
+      if (!t || (since && t < since) || (until && t >= until)) return false;
+    }
     if (!q) return true;
     if (digits.length >= 4 && String(l['Phone']).indexOf(digits) >= 0) return true;
     return [l['Name'], l['Business'], l['City'], l['Category'], l['Lead ID']].some(function (x) {
@@ -224,8 +234,9 @@ function searchLeads_(a) {
     base.forEach(function (l) { counts[kinds[normPhone_(l['Phone'])] || 'none']++; });
   }
   var out = reply ? base.filter(function (l) { return (kinds[normPhone_(l['Phone'])] || 'none') === reply; }) : base;
-  out.sort(function (x, y) { return (asDate_(y['Updated']) || 0) - (asDate_(x['Updated']) || 0); });
-  return { out: out, employees: employees, counts: counts, kinds: kinds, scan: scan, ownerOfLead: ownerOfLead };
+  var sortBy = by || 'Updated';
+  out.sort(function (x, y) { return (asDate_(y[sortBy]) || 0) - (asDate_(x[sortBy]) || 0); });
+  return { out: out, employees: employees, counts: counts, kinds: kinds, scan: scan, ownerOfLead: ownerOfLead, by: by };
 }
 
 function card_(l, now) {
@@ -381,6 +392,7 @@ var APP_ACTIONS = {
              leads: f.out.slice(0, limit).map(function (l) {
                var c = card_(l, now);
                if (f.kinds) c.reply = f.kinds[normPhone_(l['Phone'])] || 'none';
+               if (f.by) c.at = iso_(l[f.by]);   // the date the list is sorted and filtered by, shown on the card
                return c;
              }) };
   },

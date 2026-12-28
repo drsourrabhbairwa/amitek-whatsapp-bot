@@ -1386,6 +1386,30 @@ const tests = {
     assert(/1 number removed/.test(cmd('REMOVE 9811110002')));
     assert(/not in any employee/.test(cmd('WHO 9811110002')));
   },
+  'leads date filter: by customer reply / our message / any activity, a day range, newest first, same in the download'() {
+    const env = load(BASE);
+    const api = (a, x) => JSON.parse(env.ctx.api('123456', a, JSON.stringify(x || {})));
+    const h = n => new Date(Date.now() - n * 3600000);
+    upsert(env, '919811110001', { Name: 'A', 'Last Inbound': h(2), 'Last Outbound': h(30) });
+    upsert(env, '919811110002', { Name: 'B', 'Last Inbound': h(50), 'Last Outbound': h(1) });
+    upsert(env, '919811110003', { Name: 'C', 'Last Outbound': h(5) });   // never wrote
+    upsert(env, '919811110004', { Name: 'D' });                          // nothing yet
+    const names = r => r.leads.map(l => l.name).join();
+    const r = api('search', { by: 'in' });
+    assert.strictEqual(names(r), 'A,B', 'newest reply first; leads that never wrote are left out');
+    assert(r.leads[0].at, 'each card carries the date it is sorted by');
+    assert.strictEqual(names(api('search', { by: 'out' })), 'B,C,A');
+    assert.strictEqual(names(api('search', { by: 'in', since: h(24).toISOString() })), 'A');
+    assert.strictEqual(names(api('search', { by: 'in', since: h(72).toISOString(), until: h(24).toISOString() })), 'B');
+    assert.strictEqual(names(api('search', { by: 'out', since: h(3).toISOString() })), 'B');
+    assert.strictEqual(api('search', { by: 'any' }).total, 4);
+    assert.strictEqual(api('search', {}).total, 4);
+    assert.strictEqual(api('search', {}).leads[0].at, undefined, 'no date column without the filter');
+    assert.strictEqual(api('search', { by: 'in', since: 'junk' }).total, 2, 'a bad date is ignored');
+    assert.strictEqual(api('search', { by: 'in', since: h(24).toISOString(), q: 'zzz' }).total, 0, 'search text still applies');
+    const csv = api('leadsExport', { by: 'in', since: h(24).toISOString() }).csv.split('\r\n');
+    assert.strictEqual(csv.length, 2, 'header and one lead');
+  },
   'edit employees: rename, search, give, keep, remove (the next list takes over), delete'() {
     const env = load(BASE);
     const api = (a, x) => JSON.parse(env.ctx.api('123456', a, JSON.stringify(x || {})));

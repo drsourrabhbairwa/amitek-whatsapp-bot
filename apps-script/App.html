@@ -98,7 +98,7 @@
   .when { font-size: 11.5px; color: var(--muted); text-align: right; margin-top: 4px; white-space: nowrap; font-weight: 600; }
   .empty { color: var(--muted); text-align: center; padding: 22px 12px; background: var(--card); border-radius: 14px; border: 1px dashed var(--line); font-size: 14px; }
   .search { display: flex; gap: 8px; margin-bottom: 10px; }
-  input[type=text], input[type=tel], input[type=password], input[type=number], input[type=datetime-local], select, textarea {
+  input[type=text], input[type=tel], input[type=password], input[type=number], input[type=datetime-local], input[type=date], select, textarea {
     width: 100%; padding: 11px 13px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); outline: none; }
   input:focus, select:focus, textarea:focus { border-color: var(--brand); box-shadow: 0 0 0 3px var(--brand-soft); }
   .chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; scrollbar-width: none; }
@@ -491,7 +491,7 @@ function initials(name) {
 function leadRow(c) {
   var cls = 'b-' + (NEED_ORDER[c.need] || c.need);
   var sub = [c.category !== 'Other' ? c.category : '', c.city, '+' + c.phone].filter(Boolean).join(' · ');
-  var right = c.need === 'Waiting reply' ? when(c.lastIn) : when(c.next);
+  var right = c.at ? (AT_LABEL[S.dateBy] || '') + ' ' + when(c.at) : c.need === 'Waiting reply' ? when(c.lastIn) : when(c.next);
   return '<div class="lead" onclick="openLead(\'' + esc(c.phone) + '\')"><div class="avatar">' + esc(initials(c.name)) + '</div><div class="main">' +
     '<div class="name">' + esc(c.name) + '</div><div class="sub">' + esc(sub) + '</div>' +
     (c.note ? '<div class="note">' + esc(c.note) + '</div>' : '') + '</div>' +
@@ -556,7 +556,7 @@ function renderLeads() {
   $('main').innerHTML = '<div class="search"><input id="q" type="text" placeholder="Search name, number, city…" value="' + esc(S.q) + '"></div>' +
     '<div class="chips">' + STATUSES.map(function (s) {
       return '<button class="chip' + (S.status === s ? ' on' : '') + '" onclick="setStatus(\'' + s + '\')">' + (s || 'All') + '</button>';
-    }).join('') + '</div><div class="chips" id="empChips"></div><div id="replyBar"></div><div class="row" style="margin:0 2px 8px">' +
+    }).join('') + '</div><div class="chips" id="empChips"></div><div id="dateBar"></div><div id="replyBar"></div><div class="row" style="margin:0 2px 8px">' +
     '<div><button class="btn soft" style="width:100%" onclick="openClean()">🧹 Check data</button></div>' +
     '<div><button class="btn soft" style="width:100%" onclick="openManage(\'bulk\')">✏️ Bulk edit</button></div>' +
     '<div><button class="btn soft" style="width:100%" onclick="openManage(\'import\')">⬆️ Import</button></div></div>' +
@@ -564,7 +564,51 @@ function renderLeads() {
     '<div id="results"><div class="loading">Loading…</div></div>';
   var q = $('q');
   q.addEventListener('input', function () { clearTimeout(renderLeads.h); renderLeads.h = setTimeout(function () { S.q = q.value; S.limit = 0; search(); }, 350); });
+  renderDateBar();
   search();
+}
+
+// Date filter: pick which date to work by (the customer's last reply, our last message, or any change) and a day range;
+// the newest comes first, so the latest replies are at the top.
+var DATE_BY = [['', 'Any time'], ['in', 'Customer replied'], ['out', 'We sent'], ['any', 'Any activity']];
+var DATE_RANGE = [['all', 'All dates'], ['today', 'Today'], ['yest', 'Yesterday'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['custom', 'Pick dates']];
+var AT_LABEL = { 'in': 'Replied', out: 'Sent', any: 'Active' };
+function renderDateBar() {
+  var el = $('dateBar'); if (!el) return;
+  var by = S.dateBy || '', rg = S.dateRange || 'all';
+  var chips = function (list, cur, fn) {
+    return '<div class="chips">' + list.map(function (x) {
+      return '<button class="chip' + (cur === x[0] ? ' on' : '') + '" onclick="' + fn + '(\'' + x[0] + '\')">' + x[1] + '</button>';
+    }).join('') + '</div>';
+  };
+  el.innerHTML = chips(DATE_BY, by, 'setDateBy') + (by ? chips(DATE_RANGE, rg, 'setDateRange') : '') +
+    (by && rg === 'custom' ? '<div class="row" style="margin:0 0 8px"><input id="d_from" type="date" value="' + esc(S.dateFrom || '') + '" onchange="setDateCustom()">' +
+      '<input id="d_to" type="date" value="' + esc(S.dateTo || '') + '" onchange="setDateCustom()"></div>' : '');
+}
+function dateRefresh() { S.limit = 0; renderDateBar(); $('results').innerHTML = '<div class="loading">Loading…</div>'; search(); }
+function setDateBy(v) { S.dateBy = v; if (!S.dateRange) S.dateRange = 'all'; dateRefresh(); }
+function setDateRange(v) { S.dateRange = v; dateRefresh(); }
+function setDateCustom() { S.dateFrom = $('d_from').value; S.dateTo = $('d_to').value; S.limit = 0; $('results').innerHTML = '<div class="loading">Loading…</div>'; search(); }
+// The since / until (instants, from this phone's own midnight) sent to the server.
+function dateArgs() {
+  if (!S.dateBy) return {};
+  var a = { by: S.dateBy }, d0 = new Date(), day = 86400000, r = S.dateRange || 'all';
+  d0.setHours(0, 0, 0, 0);
+  if (r === 'today') a.since = d0.toISOString();
+  else if (r === 'yest') { a.since = new Date(+d0 - day).toISOString(); a.until = d0.toISOString(); }
+  else if (r === '7') a.since = new Date(+d0 - 6 * day).toISOString();
+  else if (r === '30') a.since = new Date(+d0 - 29 * day).toISOString();
+  else if (r === 'custom') {
+    if (S.dateFrom) a.since = new Date(S.dateFrom + 'T00:00:00').toISOString();
+    if (S.dateTo) a.until = new Date(+new Date(S.dateTo + 'T00:00:00') + day).toISOString();
+  }
+  return a;
+}
+function dateText() {
+  if (!S.dateBy) return '';
+  var r = S.dateRange || 'all', range = { all: 'all dates', today: 'today', yest: 'yesterday', '7': 'last 7 days', '30': 'last 30 days',
+    custom: [S.dateFrom, S.dateTo].filter(Boolean).join(' to ') || 'all dates' }[r];
+  return ' · ' + { 'in': 'customer replied', out: 'we sent', any: 'any activity' }[S.dateBy] + ' ' + range + ', newest first';
 }
 function setStatus(s) { S.status = s; S.limit = 0; renderLeads(); }
 // How many lead cards to show: 60 at first, but every lead once someone is picked (the list is theirs to forward).
@@ -591,7 +635,7 @@ function setReply(k) {
   S.reply = k; S.limit = 0; renderReplyBar(S.replyCounts);
   $('results').innerHTML = '<div class="loading">Loading…</div>'; search();
 }
-function leadsExportArgs() { return { q: S.q, status: S.status, employee: S.employee, reply: S.employee ? S.reply : '' }; }
+function leadsExportArgs() { return Object.assign({ q: S.q, status: S.status, employee: S.employee, reply: S.employee ? S.reply : '' }, dateArgs()); }
 function downloadLeads() {
   toast('Preparing the file…');
   call('leadsExport', leadsExportArgs()).then(function (r) { saveCsv(r.filename, r.csv); }).catch(fail);
@@ -895,12 +939,12 @@ function moreBar(total, shown) {
     (total > 2000 ? '<div class="info" style="margin:6px 2px">Only the first 2000 can be shown at once. Use the filters or the download button for the rest.</div>' : '');
 }
 function search() {
-  var q = S.q, st = S.status, emp = S.employee, rp = emp ? S.reply : '', lim = curLimit();
-  call('search', { q: q, status: st, employee: emp, reply: rp, counts: emp ? 1 : 0, limit: lim }).then(function (r) {
-    if (S.tab !== 'leads' || S.lead || q !== S.q || st !== S.status || emp !== S.employee || rp !== (S.employee ? S.reply : '') || lim !== curLimit()) return;
+  var q = S.q, st = S.status, emp = S.employee, rp = emp ? S.reply : '', lim = curLimit(), da = dateArgs(), dk = JSON.stringify(da);
+  call('search', Object.assign({ q: q, status: st, employee: emp, reply: rp, counts: emp ? 1 : 0, limit: lim }, da)).then(function (r) {
+    if (S.tab !== 'leads' || S.lead || q !== S.q || st !== S.status || emp !== S.employee || rp !== (S.employee ? S.reply : '') || lim !== curLimit() || dk !== JSON.stringify(dateArgs())) return;
     renderStaffChips(r.employees || []);
     S.replyCounts = r.replyCounts || null; renderReplyBar(S.replyCounts);
-    $('results').innerHTML = '<div class="info" style="margin:0 2px 8px">' + r.total + ' leads' + (rp ? ' · ' + REPLY_LABEL[rp] : '') +
+    $('results').innerHTML = '<div class="info" style="margin:0 2px 8px">' + r.total + ' leads' + (rp ? ' · ' + REPLY_LABEL[rp] : '') + esc(dateText()) +
       (emp ? ' for ' + esc(emp === 'unassigned' ? 'no one' : emp) : '') +
       (r.total > r.leads.length ? ', showing ' + r.leads.length : '') + '</div>' +
       listOf(r.leads, 'No leads found') + moreBar(r.total, r.leads.length);

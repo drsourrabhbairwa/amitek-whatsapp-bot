@@ -517,7 +517,7 @@ var REPLY_KIND_LABEL = { real: 'Real customer', auto: 'Auto-reply only', none: '
 
 /** CSV of the leads on the Leads screen (whatever search, status, employee and reply filter is set), all of them, not only the 60 shown. */
 function leadsExport_(a) {
-  var f = searchLeads_({ q: a.q, status: a.status, employee: a.employee, reply: a.reply, withLast: true });
+  var f = searchLeads_({ q: a.q, status: a.status, employee: a.employee, reply: a.reply, by: a.by, since: a.since, until: a.until, withLast: true });
   var last = f.scan.last, kinds = f.kinds;
   var lines = [csvLine_(['Employee', 'Name', 'Business', 'Phone', 'Status', 'Customer replied', 'Last customer message', 'Message time', 'Category', 'City', 'Follow-up note'])];
   f.out.forEach(function (l) {
